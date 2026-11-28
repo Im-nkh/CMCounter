@@ -16,7 +16,7 @@ jobs:
           sed -i '' 's/assign) dispatch_source_t/strong) dispatch_source_t/g' CMCounter.mm
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun --sdk iphoneos clang++ -arch arm64 -isysroot "$SDK" \
-            -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -std=c++17 -O2 \
+            -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -std=gnu++17 -O2 \
             -install_name @rpath/CMCounter.dylib \
             CMCounter.mm -o CMCounter.dylib \
             -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore
