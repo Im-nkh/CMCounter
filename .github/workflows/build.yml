@@ -1,0 +1,30 @@
+name: Build CMCounter Dylib
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Compile CMCounter.dylib (iOS arm64)
+        run: |
+          sed -i '' 's/assign) dispatch_source_t/strong) dispatch_source_t/g' CMCounter.mm
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang++ -arch arm64 -isysroot "$SDK" \
+            -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -std=c++17 -O2 \
+            -install_name @rpath/CMCounter.dylib \
+            CMCounter.mm -o CMCounter.dylib \
+            -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore
+          codesign --force --sign - CMCounter.dylib
+          ls -lh CMCounter.dylib
+
+      - name: Upload CMCounter.dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: CMCounter-dylib
+          path: CMCounter.dylib
