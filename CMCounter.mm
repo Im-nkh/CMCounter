@@ -7,15 +7,13 @@
 #include <vector>
 #include <algorithm>
 
-// ======================== LINK TU DONG DAY VE GOOGLE DOCS ========================
-// Dan link Web App (ket thuc bang /exec) vao giua hai dau ngoac kep ben duoi:
+// ======================== LINK TU DONG DONG BO 2 CHIEU GOOGLE SHEETS ========================
 static NSString *const kDefaultWebhookURL = @"https://script.google.com/macros/s/AKfycbzQHZ4tbb_wjm6n8UjtkYvkwQkBC02drBw_XBD0BheecG-2pbYIXv_ar53WazIOqIvatg/exec";
 
 // ======================== DIA CHI BO NHO COIN MASTER 3.5.2800 ========================
 static constexpr uintptr_t kSlotMachineManagerTypeInfoRVA   = 112228824ULL; // 0x6B079D8
 static constexpr uintptr_t kHiddenItemsDataModelTypeInfoRVA = 112181520ULL; // 0x6AFC110
 
-// SlotMachineManager
 static constexpr uintptr_t kStaticOffset_Instance         = 0x10;
 static constexpr uintptr_t kOffset_CurrentSlotResult      = 0x188;
 static constexpr uintptr_t kOffset_SlotResult_Symbols     = 0x10;
@@ -23,7 +21,6 @@ static constexpr uintptr_t kOffset_Symbol1                = 0x10;
 static constexpr uintptr_t kOffset_Symbol2                = 0x14;
 static constexpr uintptr_t kOffset_Symbol3                = 0x18;
 
-// HiddenItemsDataModel -> HiddenItemsBoardDto -> HiddenItemsMissionData -> HiddenItemData
 static constexpr uintptr_t kOffset_HIModel_BoardDto       = 0x10;
 static constexpr uintptr_t kOffset_HIModel_IsEventEnded   = 0xA0;
 static constexpr uintptr_t kOffset_HIBoard_Mission        = 0x10;
@@ -41,7 +38,7 @@ static constexpr uintptr_t kOffset_HItem_PosY             = 0x24;
 static constexpr uintptr_t kOffset_HItem_Orientation      = 0x28;
 static constexpr uintptr_t kOffset_HItem_State            = 0x2C;
 
-// ======================== DOC BO NHO THUAN TUY (100% KHONG VANG GAME) ========================
+// ======================== DOC BO NHO THUAN TUY ========================
 static bool cm_safe_read(uintptr_t addr, void *out, size_t size) {
     if (addr < 0x100000000ULL || addr > 0x00007FFFFFFFFFFFULL) return false;
     vm_size_t outSize = 0;
@@ -113,7 +110,7 @@ static uintptr_t cm_get_slot_manager_instance() {
     return inst;
 }
 
-// ======================== X-RAY DAO O (PURE vm_read_overwrite) ========================
+// ======================== X-RAY DAO O ========================
 struct XRayItemRect {
     int x = 0, y = 0, w = 1, h = 1;
     int orientation = 0;
@@ -332,10 +329,10 @@ static NSString* cm_symbol_short_name(int32_t sym, int32_t targetSym) {
     }
 }
 
-// ======================== HE THONG DU DOAN V3.1 ========================
+// ======================== HE THONG DU DOAN V3.1 (DONG NHAT DU LIEU) ========================
 struct HotZoneResult {
-    int status;       // 0 = AN TOAN (x1), 1 = SAP VAO SONG / SONG NGAN (Vang), 2 = VUNG NONG (Do), 3 = VUNG CHET / CAT LO (Tim)
-    int detectedTier; // 1 = THAP, 2 = TRUNG, 3 = CAO, 4 = DINH
+    int status;
+    int detectedTier;
     bool reboundMode;
     double pNext10;
     NSString *badgeText;
@@ -537,7 +534,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     return res;
 }
 
-// ======================== GIAO DIEN NOI V3.1 + X-RAY + AUTO-SYNC DOCS ========================
+// ======================== GIAO DIEN NOI + X-RAY + SYNC 2 CHIEU ========================
 @interface CMCounterHUD : NSObject
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UIButton *miniBubble;
@@ -554,7 +551,6 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 @property (nonatomic, strong) UIButton *symModeBtn;
 @property (nonatomic, strong) UIButton *syncBtn;
 
-// Bang X-Ray Hidden Items
 @property (nonatomic, strong) UIView *xrayPanel;
 @property (nonatomic, strong) UILabel *xrayStatusLabel;
 @property (nonatomic, strong) UIView *xrayGridView;
@@ -568,6 +564,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 @property (nonatomic, strong) dispatch_source_t pollTimer;
 @property (nonatomic, assign) BOOL minimized;
 @property (nonatomic, assign) BOOL hookedOnce;
+@property (nonatomic, assign) BOOL didInitialPull;
 
 @property (nonatomic, assign) int currentSpin;
 @property (nonatomic, assign) int raidCount;
@@ -621,6 +618,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         _isScanningXRay = NO;
         _cachedHIModelAddr = 0;
         _lastSpinTripleType = 0;
+        _didInitialPull = NO;
         for (int i = 0; i < 4; i++) { _spinsInState[i] = 0; _hitsInState[i] = 0; }
         _accountTag = cm_get_account_tag();
         _lastReelText = @"Đang chờ vào máy quay...";
@@ -716,7 +714,74 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     [ud synchronize];
 }
 
-// ======================== AUTO-SYNC NGAM VE GOOGLE DOCS ========================
+// ======================== KEO LICH SU TU GOOGLE SHEETS VE IPAD ========================
+- (void)pullHistoryFromGoogleSheetsForce:(BOOL)force {
+    if (![self hasValidWebhook]) return;
+    NSString *encAcc = [self.accountTag stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *fullUrl = [NSString stringWithFormat:@"%@?account=%@", self.webhookURL, encAcc ?: @""];
+    NSURL *url = [NSURL URLWithString:fullUrl];
+    if (!url) return;
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"GET";
+    req.timeoutInterval = 15.0;
+
+    __weak CMCounterHUD *weakSelf = self;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+                                                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *netErr) {
+        if (netErr || !data) return;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![obj isKindOfClass:[NSDictionary class]]) return;
+        NSDictionary *dict = (NSDictionary *)obj;
+        if (![dict[@"ok"] boolValue]) return;
+
+        NSArray *histArr = [dict[@"history"] isKindOfClass:[NSArray class]] ? dict[@"history"] : nil;
+        NSArray *hitsArr = [dict[@"hits"] isKindOfClass:[NSArray class]] ? dict[@"hits"] : nil;
+        NSArray *spinsArr = [dict[@"spins"] isKindOfClass:[NSArray class]] ? dict[@"spins"] : nil;
+        NSArray *csvArr = [dict[@"csv_rows"] isKindOfClass:[NSArray class]] ? dict[@"csv_rows"] : nil;
+        double avgGap = [dict[@"avg_gap"] doubleValue];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CMCounterHUD *strongSelf = weakSelf;
+            if (!strongSelf) return;
+
+            size_t cloudCount = histArr ? histArr.count : 0;
+            size_t localCount = strongSelf->_history3Sym.size();
+
+            if (cloudCount > 0 && (force || cloudCount > localCount)) {
+                strongSelf->_history3Sym.clear();
+                for (NSNumber *num in histArr) {
+                    int v = num.intValue;
+                    if (v > 0) strongSelf->_history3Sym.push_back(v);
+                }
+                if (hitsArr.count == 4) {
+                    for (int i = 0; i < 4; i++) strongSelf->_hitsInState[i] = [hitsArr[i] intValue];
+                }
+                if (spinsArr.count == 4) {
+                    for (int i = 0; i < 4; i++) strongSelf->_spinsInState[i] = [spinsArr[i] intValue];
+                }
+                if (strongSelf->_symGaps.empty() && avgGap > 0.0) {
+                    strongSelf->_symGaps.push_back((int)std::round(avgGap));
+                }
+                if (csvArr && csvArr.count > 0) {
+                    [strongSelf.csvRows removeAllObjects];
+                    for (id item in csvArr) {
+                        if ([item isKindOfClass:[NSString class]]) [strongSelf.csvRows addObject:item];
+                    }
+                }
+                strongSelf.lastReelText = [NSString stringWithFormat:@"Đã khôi phục %zu chu kỳ từ Sheets!", strongSelf->_history3Sym.size()];
+                [strongSelf saveState];
+                [strongSelf refreshUI];
+            } else if (force) {
+                strongSelf.lastReelText = [NSString stringWithFormat:@"Đã đồng bộ Sheets (%zu chu kỳ)", localCount];
+                [strongSelf refreshUI];
+            }
+        });
+    }];
+    [task resume];
+}
+
+// ======================== DAY DU LIEU LEN GOOGLE SHEETS ========================
 - (NSString *)buildSummaryText {
     int totSpins = _spinsInState[0] + _spinsInState[1] + _spinsInState[2] + _spinsInState[3];
     int totHits  = _hitsInState[0] + _hitsInState[1] + _hitsInState[2] + _hitsInState[3];
@@ -761,8 +826,8 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
             CMCounterHUD *strongSelf = weakSelf;
             if (!strongSelf) return;
             strongSelf.lastReelText = ok
-                ? [NSString stringWithFormat:@"%@ -> Đã tự gửi Google Docs!", prefix]
-                : [NSString stringWithFormat:@"%@ (Chưa gửi được Docs)", prefix];
+                ? [NSString stringWithFormat:@"%@ -> Đã tự gửi Sheets!", prefix]
+                : [NSString stringWithFormat:@"%@ (Chưa gửi được)", prefix];
             [strongSelf refreshUI];
         });
     }];
@@ -1079,25 +1144,19 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     [self refreshUI];
 }
 
-// Bam nut Doc:ON/OFF -> tu nhan link Apps Script moi trong Clipboard, hoac gui ngay ban tong ket Backtest len Docs
+// Bam nut Doc:ON/OFF -> tu nhan link moi neu co trong Clipboard, dong thoi keo ngay du lieu cu tu Sheets ve
 - (void)onTapSyncBtn {
     NSString *clip = [[UIPasteboard generalPasteboard].string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (clip && [clip hasPrefix:@"https://script.google.com/macros/s/"]) {
         self.webhookURL = clip;
         [self saveState];
-        [self pushPayloadToGoogleDocs:@{
-            @"account": self.accountTag,
-            @"summary": [NSString stringWithFormat:@"Ket noi thanh cong (%@)! %@", self.accountTag, [self buildSummaryText]]
-        } statusPrefix:@"Lưu link mới"];
+        [self pullHistoryFromGoogleSheetsForce:YES];
         [self refreshUI];
         return;
     }
 
     if ([self hasValidWebhook]) {
-        [self pushPayloadToGoogleDocs:@{
-            @"account": self.accountTag,
-            @"summary": [self buildSummaryText]
-        } statusPrefix:@"Gửi tổng kết"];
+        [self pullHistoryFromGoogleSheetsForce:YES];
     } else {
         self.lastReelText = @"Copy link Apps Script rồi bấm nút Doc!";
         [self refreshUI];
@@ -1122,7 +1181,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     self.totalPostTripleSymHits = 0;
     self.lastSpinTripleType = 0;
     self.dryStreak = 0;
-    self.lastReelText = @"Đã xóa sạch lịch sử (sự kiện mới).";
+    self.lastReelText = @"Đã xóa lịch sử trên máy (bấm Doc để kéo lại).";
     [self saveState];
     [self refreshUI];
 }
@@ -1154,7 +1213,6 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     NSArray<NSString *> *logsSnapshot = [self.currentCycleLogs copy];
     NSString *hitMsg = [NSString stringWithFormat:@"NỔ 3 SYM (%dv)", spins];
 
-    // Tu dong day ngay chu ky vua no + log tung vong ve Google Docs
     if ([self hasValidWebhook]) {
         NSMutableDictionary *payload = [NSMutableDictionary dictionary];
         payload[@"account"] = self.accountTag;
@@ -1396,9 +1454,13 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
             self.hookedOnce = YES;
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.lastReelText = [self hasValidWebhook]
-                    ? [NSString stringWithFormat:@"Đã nối (%@) — Auto Docs ON!", self.accountTag]
-                    : [NSString stringWithFormat:@"Đã nối (%@) — Chưa gắn link Docs", self.accountTag];
+                    ? [NSString stringWithFormat:@"Đã nối (%@) — Sync 2 chiều ON!", self.accountTag]
+                    : [NSString stringWithFormat:@"Đã nối (%@) — Chưa gắn link Sheets", self.accountTag];
                 [self refreshUI];
+                if (!self.didInitialPull && [self hasValidWebhook]) {
+                    self.didInitialPull = YES;
+                    [self pullHistoryFromGoogleSheetsForce:NO];
+                }
             });
         }
         return;
@@ -1450,7 +1512,6 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         }
         self.lastSpinTripleType = curTripleType;
 
-        // Ghi log tung vong trong chu ky hien tai (gioi han 300 vong/chu ky de gui Docs sieu nhanh)
         if (self.currentCycleLogs.count < 300) {
             NSString *slog = [NSString stringWithFormat:@"%d,%d,%d,%d,%d,%d,%d,%.0f",
                               self.currentSpin, s1, s2, s3, nSym, curTripleType, predSt, prePred.pNext10 * 100.0];
