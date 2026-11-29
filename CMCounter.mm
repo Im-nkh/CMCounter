@@ -7,8 +7,8 @@
 #include <vector>
 #include <algorithm>
 
-// ======================== LINK TU DONG DONG BO 2 CHIEU GOOGLE SHEETS ========================
-static NSString *const kDefaultWebhookURL = @"https://script.google.com/macros/s/AKfycbyr63rvM0jybrCzT912oyvSLZzrm2f92dXVAvbDIXpJi9iJkF-hFHJ0QU1KlDEjWC6dlQ/exec";
+// ======================== LINK DONG BO 2 CHIEU GOOGLE SHEETS ========================
+static NSString *const kDefaultWebhookURL = @"https://script.google.com/macros/s/AKfycbwBDKp3FMJfYTZG1EJh_Yc7gg_D1BoECHZ3aEZT4NIfspBm0myKszwHBqb81EdEoR0mDg/exec";
 
 // ======================== DIA CHI BO NHO COIN MASTER 3.5.2800 ========================
 static constexpr uintptr_t kSlotMachineManagerTypeInfoRVA   = 112228824ULL; // 0x6B079D8
@@ -329,15 +329,77 @@ static NSString* cm_symbol_short_name(int32_t sym, int32_t targetSym) {
     }
 }
 
-// ======================== HE THONG DU DOAN V3.1 (DONG NHAT DU LIEU) ========================
-struct HotZoneResult {
-    int status;
-    int detectedTier;
+static int cm_classify_state(int32_t s1, int32_t s2, int32_t s3, int nSym, int tripleType) {
+    if (nSym == 2) return 2;
+    if (nSym == 1) return 1;
+    if (tripleType == 1) return 3;
+    if (tripleType == 2) return 4;
+    if (tripleType == 3) return 5;
+    if (tripleType == 4) return 6;
+    if (tripleType == 5 || (s1 > 0 && s1 == s2 && s2 == s3 && (s1 == 1 || s1 == 2))) return 7;
+    return 0;
+}
+
+static NSString* cm_state_upper_name(int st) {
+    switch (st) {
+        case 1: return @"1-SYM";
+        case 2: return @"2-SYM";
+        case 3: return @"3 HEO";
+        case 4: return @"3 BÚA";
+        case 5: return @"3 SPIN";
+        case 6: return @"3 KHIÊN";
+        case 7: return @"3 TÚI/XU";
+        default: return @"RÁC";
+    }
+}
+
+// ======================== HE THONG V6.2 PULSE SNIPER (NHAP 1-2 -> HA X1 -> NANG LAI) ========================
+struct MarkovBrain {
+    int tot[8]  = {0};
+    int n1[8]   = {0};
+    int n2[8]   = {0};
+    int h3[8]   = {0};
+    int h10[8]  = {0};
+
+    int totalSamples() const {
+        int s = 0;
+        for (int i = 0; i < 8; i++) s += tot[i];
+        return s;
+    }
+};
+
+struct V62Context {
+    int dryStreak;
+    double avgSymGap;
+    int trashStreak;
+    int twoSymInLast15;
+    int twoSymInLast20;
+    int spinsSince2Sym;
+    // Trang thai may Nhap - Xa - Nang
+    int pulseState;       // 0 = IDLE (x1), 1 = BURST (Nang 1-2 phat), 2 = RETREAT (Ha x1 N phat), 3 = COOLDOWN (Het 10 dan)
+    int burstLeft;        // So phat nang cuoc con lai trong dot nhap hien tai
+    int burstShotsCur;    // So phat da ban trong dot nhap hien tai
+    int retreatLeft;      // So phat x1 con lai truoc khi nang lai / het cat lo
+    int totalBurstShots;  // Tong so vien dan cuoc to da dung trong dot song (max 10)
+    int pulseReason;      // 0 = Dinh song, 1 = Nha 2-Sym nang som, 2 = Boi them 1 phat 2-Sym, 3 = Het nhip xa nang lai
+};
+
+struct V62Prediction {
+    int status;          // 0=Xanh (x1), 1=Vang (Ha x1 / Chuan bi), 2=Do (Nang cuoc 1-2 phat), 3=Tim (Cat lo / Khe chet)
     bool reboundMode;
+    bool inMacro;
+    bool inMicro;
+    bool hot2Sym;
+    bool triggerEntry;   // Co du dieu kien bat dau dot nhap 1-2 phat khong
+    bool sym12Hot;
+    int macroLow, macroHigh;
+    int microLow, microHigh;
     double pNext10;
-    NSString *badgeText;
-    NSString *rangeText;
-    NSString *probText;
+    double pAnySym2;
+    double pDoubleSym2;
+    NSString *cmd3SymText;
+    NSString *zoneSubText;
+    NSString *cmd12SymText;
 };
 
 struct WeightedPoint {
@@ -345,82 +407,55 @@ struct WeightedPoint {
     double w;
 };
 
-static HotZoneResult cm_predict_v3(const std::vector<int> &history,
-                                   int currentSpin,
-                                   int recentSymHits10,
-                                   int tripleCountCycle) {
-    HotZoneResult res;
+static V62Prediction cm_predict_v62(const std::vector<int> &history,
+                                    int currentSpin,
+                                    const std::vector<int> &recentStates,
+                                    const MarkovBrain &brain,
+                                    const V62Context &ctx) {
+    V62Prediction res;
     int n = (int)history.size();
     int prevCycle = (n > 0) ? history.back() : 0;
-    res.reboundMode = (prevCycle >= 145);
 
-    int effTier = 2;
-    if (n >= 3) {
-        int win = std::min(n, 6);
-        double rSum = 0.0, rW = 0.0;
-        int recentMax = 0;
-        for (int i = n - win; i < n; i++) {
-            int age = (n - 1) - i;
-            double rw = std::exp(-0.22 * age);
-            rSum += history[i] * rw;
-            rW += rw;
-            if (age < 4 && history[i] > recentMax) recentMax = history[i];
-        }
-        double rAvg = rSum / std::max(1e-9, rW);
-        if (rAvg >= 145.0 || recentMax >= 210)      effTier = 4;
-        else if (rAvg >= 100.0 || recentMax >= 140) effTier = 3;
-        else if (rAvg >= 70.0)                      effTier = 2;
-        else                                        effTier = 1;
-    }
-    res.detectedTier = effTier;
-
-    std::vector<WeightedPoint> pts;
+    // 1. Phan vi tu lich su cua chinh acc nay
+    std::vector<int> sortedHist;
     double histSum = 0.0;
     int maxHist = 0;
-    int leCount = 0;
+    for (int v : history) {
+        if (v <= 0) continue;
+        sortedHist.push_back(v);
+        histSum += v;
+        if (v > maxHist) maxHist = v;
+    }
+    std::sort(sortedHist.begin(), sortedHist.end());
+    int sn = (int)sortedHist.size();
+    int p80 = (sn >= 5) ? sortedHist[std::min(sn - 1, (int)(sn * 0.80))] : 140;
+    int reboundThresh = std::max(125, std::min(165, p80));
+    res.reboundMode = (prevCycle >= reboundThresh);
 
+    // 2. Multi-Modal KDE
+    std::vector<WeightedPoint> pts;
     for (int i = 0; i < n; i++) {
         int v = history[i];
         if (v <= 0) continue;
-        histSum += v;
-        if (v > maxHist) maxHist = v;
-        if (v <= currentSpin) leCount++;
-
         int age = (n - 1) - i;
-        double decay = (effTier >= 3) ? 0.15 : 0.11;
-        double w = std::exp(-decay * age);
-        if (effTier >= 3 && v < 55 && age >= 3 && !res.reboundMode) {
-            w *= 0.35;
-        }
-        if (res.reboundMode && i > 0 && history[i - 1] >= 140) {
-            w *= 1.85;
+        double w = std::exp(-0.075 * age);
+        if (res.reboundMode && i > 0 && history[i - 1] >= reboundThresh) {
+            w *= 2.75;
         }
         pts.push_back({(double)v, w});
     }
 
-    if (effTier == 1) {
-        pts.push_back({45.0, 0.70});
-        pts.push_back({62.0, 0.90});
-        pts.push_back({85.0, 0.90});
-    } else if (effTier == 2) {
-        pts.push_back({58.0, 0.60});
-        pts.push_back({88.0, 1.00});
-        pts.push_back({118.0, 0.85});
-        pts.push_back({148.0, 0.65});
-    } else if (effTier == 3) {
-        pts.push_back({32.0, res.reboundMode ? 0.65 : 0.30});
-        pts.push_back({62.0, res.reboundMode ? 0.85 : 0.35});
-        pts.push_back({115.0, 0.85});
-        pts.push_back({148.0, 1.25});
-        pts.push_back({175.0, 1.05});
-        pts.push_back({205.0, 0.75});
+    double priorScale = (sn >= 15) ? 0.30 : (sn >= 6 ? 0.60 : 1.0);
+    if (res.reboundMode) {
+        pts.push_back({16.0, 0.85 * priorScale});
+        pts.push_back({34.0, 1.35 * priorScale});
+        pts.push_back({75.0, 0.70 * priorScale});
     } else {
-        pts.push_back({35.0, res.reboundMode ? 0.60 : 0.25});
-        pts.push_back({65.0, res.reboundMode ? 0.80 : 0.30});
-        pts.push_back({135.0, 0.85});
-        pts.push_back({170.0, 1.25});
-        pts.push_back({205.0, 1.15});
-        pts.push_back({240.0, 0.85});
+        pts.push_back({38.0, 0.75 * priorScale});
+        pts.push_back({72.0, 0.90 * priorScale});
+        pts.push_back({102.0, 1.15 * priorScale});
+        pts.push_back({138.0, 0.90 * priorScale});
+        pts.push_back({172.0, 0.55 * priorScale});
     }
 
     double wTotal = 0.0, wMean = 0.0, maxPt = 0.0;
@@ -436,11 +471,11 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         double d = pt.val - wMean;
         wVar += pt.w * d * d;
     }
-    double stdDev = std::sqrt(std::max(100.0, wVar / std::max(1e-9, wTotal)));
-    double bw = std::min(16.0, std::max(6.0, 0.90 * stdDev * std::pow(std::max(4.0, wTotal), -0.2)));
+    double stdDev = std::sqrt(std::max(80.0, wVar / std::max(1e-9, wTotal)));
+    double bw = std::min(10.5, std::max(5.5, 0.65 * stdDev * std::pow(std::max(4.0, wTotal), -0.2)));
 
     int sNow = std::max(1, currentSpin);
-    int gridMax = std::max((int)maxPt + (int)(bw * 2.5) + 15, sNow + 35);
+    int gridMax = std::max((int)maxPt + (int)(bw * 2.5) + 20, sNow + 30);
     std::vector<double> pdf(gridMax + 1, 0.0);
     double totalArea = 0.0;
 
@@ -461,88 +496,193 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         if (g < sNow + 10) next10Mass += pdf[g];
         if (pdf[g] > maxRemPdf) maxRemPdf = pdf[g];
     }
-
     double baseP10 = (remMass > 1e-9) ? (next10Mass / remMass) : 0.0;
-    double cueMult = 1.0;
-    if (recentSymHits10 >= 4) cueMult += 0.12;
-    else if (recentSymHits10 == 0 && currentSpin >= 15) cueMult -= 0.08;
-    if (currentSpin >= 35 && tripleCountCycle >= (currentSpin / 10)) cueMult += 0.06;
 
-    double pNext10 = std::min(0.95, std::max(0.01, baseP10 * cueMult));
-    res.pNext10 = pNext10;
-
-    double pctPassed = (n > 0) ? (100.0 * leCount / n) : 0.0;
-    double meanHist = (n > 0) ? (histSum / n) : wMean;
-
-    int winW = 14;
-    int low = sNow;
-    int high = std::min(gridMax, sNow + winW - 1);
-    double bestWinMass = 0.0;
-
+    // 3. Khoanh Vung lon (24v) va dinh sac (10v) ben trong
+    const int macroW = 24;
+    int macroLow = sNow;
+    int macroHigh = std::min(gridMax, sNow + macroW - 1);
     if (remMass > 1e-9) {
         double bestScore = -1.0;
-        int bestStart = sNow;
-        int endLimit = std::max(sNow, gridMax - winW + 1);
-        for (int st = sNow; st <= endLimit; st++) {
+        int bestSt = sNow;
+        int endLim = std::max(sNow, gridMax - macroW + 1);
+        for (int st = sNow; st <= endLim; st++) {
             double sumW = 0.0;
-            for (int k = 0; k < winW; k++) sumW += pdf[st + k];
-            double condProb = sumW / remMass;
-            if (condProb > bestScore) {
-                bestScore = condProb;
-                bestStart = st;
-            }
+            for (int k = 0; k < macroW; k++) sumW += pdf[st + k];
+            double cond = sumW / remMass;
+            if (cond > bestScore) { bestScore = cond; bestSt = st; }
         }
-        low = bestStart;
-        high = bestStart + winW - 1;
-        bestWinMass = bestScore;
+        macroLow = bestSt;
+        macroHigh = bestSt + macroW - 1;
     }
+
+    const int microW = 10;
+    int mStartMin = std::max(sNow, macroLow);
+    int mStartMax = std::max(mStartMin, std::min(macroHigh - microW + 1, gridMax - microW + 1));
+    int microLow = mStartMin;
+    int microHigh = std::min(gridMax, mStartMin + microW - 1);
+    if (remMass > 1e-9) {
+        double bestM = -1.0;
+        int bestMSt = mStartMin;
+        for (int st = mStartMin; st <= mStartMax; st++) {
+            double sumW = 0.0;
+            for (int k = 0; k < microW; k++) sumW += pdf[st + k];
+            double cond = sumW / remMass;
+            if (cond > bestM) { bestM = cond; bestMSt = st; }
+        }
+        microLow = bestMSt;
+        microHigh = bestMSt + microW - 1;
+    }
+    res.macroLow = macroLow;
+    res.macroHigh = macroHigh;
+    res.microLow = microLow;
+    res.microHigh = microHigh;
+
+    // 4. Nao Markov: Du doan 1-2 bam toi cho Sym Le/Doi & he so dan duong 3-Sym
+    int sumTot = 0, sumN1 = 0, sumN2 = 0, sumH3 = 0, sumH10 = 0;
+    for (int i = 0; i < 8; i++) {
+        sumTot += brain.tot[i];
+        sumN1  += brain.n1[i];
+        sumN2  += brain.n2[i];
+        sumH3  += brain.h3[i];
+        sumH10 += brain.h10[i];
+    }
+    double baseN1  = (sumTot >= 40) ? ((double)sumN1 / sumTot) : 0.16;
+    double baseN2  = (sumTot >= 40) ? ((double)sumN2 / sumTot) : 0.06;
+    double baseH3  = (sumTot >= 60 && sumH3 >= 3)  ? ((double)sumH3 / sumTot)  : 0.032;
+    double baseH10 = (sumTot >= 60 && sumH10 >= 5) ? ((double)sumH10 / sumTot) : 0.105;
+
+    int lastSt = recentStates.empty() ? 0 : recentStates.back();
+
+    double p1Cond = (brain.n1[lastSt] + 14.0 * baseN1) / (brain.tot[lastSt] + 14.0);
+    double p2Cond = (brain.n2[lastSt] + 14.0 * baseN2) / (brain.tot[lastSt] + 14.0);
+    double effAvgGap = (ctx.avgSymGap > 1.5) ? ctx.avgSymGap : 4.4;
+
+    double gapRatio1 = (ctx.dryStreak + 1.0) / effAvgGap;
+    double pressure1 = std::min(1.50, std::max(0.84, 0.82 + 0.25 * gapRatio1));
+    double p1_s1 = std::min(0.58, p1Cond * pressure1);
+    double p2_s1 = std::min(0.32, p2Cond * pressure1);
+    double pAny_s1 = std::min(0.70, p1_s1 + p2_s1);
+
+    double gapRatio2 = (ctx.dryStreak + 2.0) / effAvgGap;
+    double pressure2 = std::min(1.55, std::max(0.85, 0.82 + 0.25 * gapRatio2));
+    double p2_s2 = std::min(0.32, baseN2 * pressure2);
+    double pAny_s2 = std::min(0.72, (baseN1 + baseN2) * pressure2);
+
+    res.pAnySym2    = std::min(0.84, 1.0 - (1.0 - pAny_s1) * (1.0 - pAny_s2));
+    res.pDoubleSym2 = std::min(0.48, 1.0 - (1.0 - p2_s1)   * (1.0 - p2_s2));
+
+    res.sym12Hot = (res.pAnySym2 >= 0.48 || res.pDoubleSym2 >= 0.16);
+    if (res.sym12Hot) {
+        NSString *why = @"NHỊP ĐẸP";
+        if (lastSt != 0 && (p1Cond + p2Cond) >= (baseN1 + baseN2) * 1.10) {
+            why = [NSString stringWithFormat:@"SAU %@", cm_state_upper_name(lastSt)];
+        } else if (ctx.dryStreak >= std::max(4, (int)std::round(effAvgGap))) {
+            why = [NSString stringWithFormat:@"TỊT %dV", ctx.dryStreak];
+        } else if (ctx.twoSymInLast15 >= 2) {
+            why = @"MỒI DÀY";
+        }
+        if (res.pDoubleSym2 >= 0.16) {
+            res.cmd12SymText = [NSString stringWithFormat:@"⚡ %@ → 1–2V DỄ RA ĐÔI/LẺ (%.0f%% | Đôi %.0f%%)",
+                                why, res.pAnySym2 * 100.0, res.pDoubleSym2 * 100.0];
+        } else {
+            res.cmd12SymText = [NSString stringWithFormat:@"⚡ %@ → 1–2 BẤM NỮA DỄ RA SYM (%.0f%%)",
+                                why, res.pAnySym2 * 100.0];
+        }
+    } else {
+        res.cmd12SymText = [NSString stringWithFormat:@"Lẻ/Đôi 2v tới: %.0f%% (Đôi %.0f%%) — Chưa rõ",
+                            res.pAnySym2 * 100.0, res.pDoubleSym2 * 100.0];
+    }
+
+    double bestMarkovLift = 1.0;
+    int checkCnt = std::min((int)recentStates.size(), 3);
+    for (int k = 0; k < checkCnt; k++) {
+        int st = recentStates[recentStates.size() - 1 - k];
+        double pH3  = (brain.h3[st]  + 10.0 * baseH3)  / (brain.tot[st] + 10.0);
+        double pH10 = (brain.h10[st] + 12.0 * baseH10) / (brain.tot[st] + 12.0);
+        double lift = 0.62 * (pH3 / std::max(1e-6, baseH3)) + 0.38 * (pH10 / std::max(1e-6, baseH10));
+        if (k == 1) lift = 1.0 + (lift - 1.0) * 0.75;
+        if (k == 2) lift = 1.0 + (lift - 1.0) * 0.50;
+        if (k == 0 || lift > bestMarkovLift) bestMarkovLift = lift;
+    }
+    bestMarkovLift = std::min(1.60, std::max(0.78, bestMarkovLift));
+
+    bool hot2Sym = (ctx.twoSymInLast20 >= 3 || (ctx.twoSymInLast15 >= 2 && ctx.spinsSince2Sym <= 3));
+    double symMult = bestMarkovLift;
+    if (hot2Sym) symMult *= 1.25;
+    else if (ctx.trashStreak >= 8) symMult *= 1.12;
+    symMult = std::min(1.85, std::max(0.75, symMult));
+
+    double pNext10 = std::min(0.92, std::max(0.01, baseP10 * symMult));
+    res.pNext10 = pNext10;
+    res.hot2Sym = hot2Sym;
 
     double curRelDensity = (maxRemPdf > 1e-12) ? (pdf[sNow] / maxRemPdf) : 0.0;
-    int tierCap = (effTier == 4) ? 255 : (effTier == 3 ? 220 : 175);
-    int hardTailCap = std::max((int)maxPt + 10, tierCap);
+    int hardTailCap = std::max((sn >= 6 ? maxHist + 8 : 190), 185);
+    res.inMacro = (currentSpin >= macroLow && currentSpin <= macroHigh);
+    res.inMicro = (currentSpin >= microLow && currentSpin <= microHigh);
 
-    if (currentSpin > hardTailCap || (n >= 6 && currentSpin > std::max(maxHist, tierCap) + 8 && pNext10 < 0.14)) {
+    res.triggerEntry = (res.inMicro && pNext10 >= 0.18)
+                    || (res.inMacro && hot2Sym && pNext10 >= 0.14)
+                    || (res.inMacro && symMult >= 1.15 && pNext10 >= 0.17)
+                    || (res.reboundMode && res.inMicro && pNext10 >= 0.15);
+
+    // 5. HIEN THI LENH THEO MAY TRANG THAI NHAP - XA - NANG
+    if (currentSpin > hardTailCap) {
         res.status = 3;
-        res.badgeText = @"DÂY SIÊU DÀI — GIỮ x1!";
-        res.rangeText = [NSString stringWithFormat:@"Vượt trần %d → CẮT LỖ x1", std::max(maxHist, tierCap)];
-    } else if (currentSpin >= low && currentSpin <= high && pNext10 >= 0.13) {
-        if (effTier >= 3 && currentSpin < 50 && !res.reboundMode) {
-            res.status = 1;
-            res.badgeText = @"SÓNG NGẮN (<50) — CƯỢC NHẸ";
-            res.rangeText = [NSString stringWithFormat:@"Nhịp ngắn: %d–%d (%.0f%%)", low, high, bestWinMass * 100.0];
+        res.cmd3SymText = @"🟣 VƯỢT TRẦN — GIỮ CỨNG x1!";
+    } else if (ctx.pulseState == 3) {
+        res.status = 3;
+        res.cmd3SymText = [NSString stringWithFormat:@"🛑 HẾT 10 ĐẠN — CẮT LỖ x1 (%dv)", std::max(1, ctx.retreatLeft)];
+    } else if (ctx.pulseState == 1) {
+        res.status = 2;
+        int curShot = ctx.burstShotsCur + 1;
+        int totInBurst = ctx.burstShotsCur + std::max(1, ctx.burstLeft);
+        if (ctx.pulseReason == 2) {
+            res.cmd3SymText = @"🔥 NHÁ 2-SYM — BỒI THÊM 1 PHÁT!";
+        } else if (ctx.pulseReason == 1) {
+            res.cmd3SymText = [NSString stringWithFormat:@"⚡ 2-SYM — NÂNG LẠI (%d/%d)!", curShot, totInBurst];
+        } else if (ctx.pulseReason == 3) {
+            res.cmd3SymText = [NSString stringWithFormat:@"🔥 NÂNG LẠI NGAY — PHÁT %d/%d!", curShot, totInBurst];
         } else {
-            res.status = 2;
-            res.badgeText = res.reboundMode ? @"VÙNG NÓNG (NHỊP TRẢ LỄ)!" : @"ĐANG TRONG VÙNG NÓNG!";
-            res.rangeText = [NSString stringWithFormat:@"Đỉnh nóng: %d–%d (%.0f%%)", low, high, bestWinMass * 100.0];
+            res.cmd3SymText = [NSString stringWithFormat:@"🚨 NÂNG CƯỢC — BẮN PHÁT %d/%d!", curShot, totInBurst];
         }
-    } else if (currentSpin >= (low - 6) && currentSpin < low) {
+    } else if (ctx.pulseState == 2) {
         res.status = 1;
-        res.badgeText = @"SẮP VÀO SÓNG — CHUẨN BỊ!";
-        res.rangeText = [NSString stringWithFormat:@"Đón sóng: %d–%d (%.0f%%)", low, high, bestWinMass * 100.0];
-    } else if (currentSpin >= 48 && low - currentSpin >= 12 && (curRelDensity < 0.45 || pNext10 < 0.11)) {
+        res.cmd3SymText = [NSString stringWithFormat:@"⬇️ HẠ x1 — XẢ %d PHÁT RỒI NÂNG LẠI", std::max(1, ctx.retreatLeft)];
+    } else if (res.triggerEntry && ctx.totalBurstShots < 10) {
+        // Vua cham cua vung nong (truoc khi chuyen state) -> bao nang luon
+        res.status = 2;
+        res.cmd3SymText = hot2Sym
+            ? @"🚨 MỒI 2-SYM — NÂNG BẮN 1/2!"
+            : @"🚨 VÀO SÓNG — NÂNG BẮN 1/2!";
+    } else if (res.inMacro || (currentSpin >= (microLow - 4) && currentSpin < microLow) || (hot2Sym && pNext10 >= 0.11)) {
+        res.status = 1;
+        res.cmd3SymText = hot2Sym
+            ? @"⚠️ NHÁ 2-SYM — CHUẨN BỊ NÂNG!"
+            : @"⚠️ SẮP VÀO NHỊP — SẴN SÀNG NÂNG!";
+    } else if (currentSpin >= 40 && (macroLow - currentSpin) >= 12 && curRelDensity < 0.35 && !hot2Sym) {
         res.status = 3;
-        res.badgeText = @"VÙNG CHẾT — HẠ x1 XẢ RÁC!";
-        res.rangeText = [NSString stringWithFormat:@"Xả x1 → đón sóng %d–%d", low, high];
+        res.cmd3SymText = @"🟣 KHE CHẾT — GIỮ CỨNG x1!";
     } else {
         res.status = 0;
-        res.badgeText = @"AN TOÀN / XẢ RÁC x1";
-        res.rangeText = [NSString stringWithFormat:@"Sóng tới: %d–%d (%.0f%%)", low, high, bestWinMass * 100.0];
+        res.cmd3SymText = @"🟢 NGỒI IM XẢ x1";
     }
 
-    res.probText = [NSString stringWithFormat:@"10v tới: %.0f%% | Qua %.0f%% | TB: %.0f (%d)",
-                    pNext10 * 100.0, pctPassed, meanHist, n];
+    res.zoneSubText = [NSString stringWithFormat:@"Vùng: %d–%d | Đỉnh: %d–%d | Đạn: %d/10",
+                       macroLow, macroHigh, microLow, microHigh, ctx.totalBurstShots];
     return res;
 }
 
-// ======================== GIAO DIEN NOI + X-RAY + SYNC 2 CHIEU ========================
+// ======================== GIAO DIEN NOI V6.2 PULSE SNIPER ========================
 @interface CMCounterHUD : NSObject
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UIButton *miniBubble;
 @property (nonatomic, strong) UILabel *badgeLabel;
 @property (nonatomic, strong) UILabel *tierLabel;
 @property (nonatomic, strong) UILabel *spinLabel;
-@property (nonatomic, strong) UILabel *hotzoneLabel;
-@property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, strong) UILabel *zoneLabel;
+@property (nonatomic, strong) UILabel *cmd12Label;
 @property (nonatomic, strong) UILabel *scoreLabel;
 @property (nonatomic, strong) UILabel *raLabel;
 @property (nonatomic, strong) UILabel *dryLabel;
@@ -577,6 +717,18 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 @property (nonatomic, assign) int totalPostTripleSymHits;
 @property (nonatomic, assign) int lastSpinTripleType;
 @property (nonatomic, assign) int dryStreak;
+@property (nonatomic, assign) int trashStreak;
+@property (nonatomic, assign) int spinsSince2Sym;
+
+// Bien trang thai Nhap - Xa - Nang
+@property (nonatomic, assign) int pulseState;
+@property (nonatomic, assign) int burstLeft;
+@property (nonatomic, assign) int burstShotsCur;
+@property (nonatomic, assign) int retreatLeft;
+@property (nonatomic, assign) int totalBurstShots;
+@property (nonatomic, assign) int pulseReason;
+
+@property (nonatomic, assign) NSTimeInterval lastSpinTimestamp;
 @property (nonatomic, assign) int32_t targetSymId;
 
 @property (nonatomic, assign) uintptr_t lastInstance;
@@ -592,7 +744,9 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 @implementation CMCounterHUD {
     std::vector<int> _history3Sym;
     std::vector<int> _symGaps;
-    std::vector<int> _recentSymWindow;
+    std::vector<int> _twoSymWindow;
+    std::vector<int> _recentStates;
+    MarkovBrain _brain;
     int _spinsInState[4];
     int _hitsInState[4];
     XRayBoardInfo _xrayBoard;
@@ -619,6 +773,15 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         _cachedHIModelAddr = 0;
         _lastSpinTripleType = 0;
         _didInitialPull = NO;
+        _spinsSince2Sym = 999;
+        _trashStreak = 0;
+        _pulseState = 0;
+        _burstLeft = 0;
+        _burstShotsCur = 0;
+        _retreatLeft = 0;
+        _totalBurstShots = 0;
+        _pulseReason = 0;
+        _lastSpinTimestamp = 0;
         for (int i = 0; i < 4; i++) { _spinsInState[i] = 0; _hitsInState[i] = 0; }
         _accountTag = cm_get_account_tag();
         _lastReelText = @"Đang chờ vào máy quay...";
@@ -629,14 +792,51 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     return self;
 }
 
-- (int)recentSymHits10 {
+- (int)twoSymCountInLast:(int)k {
+    int sz = (int)_twoSymWindow.size();
+    int start = std::max(0, sz - k);
     int sum = 0;
-    for (int v : _recentSymWindow) sum += v;
+    for (int i = start; i < sz; i++) sum += _twoSymWindow[i];
     return sum;
+}
+
+- (double)currentAvgGap {
+    if (_symGaps.empty()) return 4.4;
+    double s = 0.0;
+    for (int g : _symGaps) s += g;
+    return s / _symGaps.size();
+}
+
+- (V62Context)currentV62Context {
+    V62Context ctx;
+    ctx.dryStreak = self.dryStreak;
+    ctx.avgSymGap = [self currentAvgGap];
+    ctx.trashStreak = self.trashStreak;
+    ctx.twoSymInLast15 = [self twoSymCountInLast:15];
+    ctx.twoSymInLast20 = [self twoSymCountInLast:20];
+    ctx.spinsSince2Sym = self.spinsSince2Sym;
+    ctx.pulseState = self.pulseState;
+    ctx.burstLeft = self.burstLeft;
+    ctx.burstShotsCur = self.burstShotsCur;
+    ctx.retreatLeft = self.retreatLeft;
+    ctx.totalBurstShots = self.totalBurstShots;
+    ctx.pulseReason = self.pulseReason;
+    return ctx;
 }
 
 - (BOOL)hasValidWebhook {
     return (self.webhookURL && [self.webhookURL hasPrefix:@"https://script.google.com/macros/s/"]);
+}
+
+- (NSArray<NSNumber *> *)arrayFromInt8:(const int[8])arr {
+    NSMutableArray *res = [NSMutableArray arrayWithCapacity:8];
+    for (int i = 0; i < 8; i++) [res addObject:@(arr[i])];
+    return res;
+}
+
+- (void)loadInt8:(int[8])dst fromArray:(NSArray *)arr {
+    if (![arr isKindOfClass:[NSArray class]] || arr.count != 8) return;
+    for (int i = 0; i < 8; i++) dst[i] = [arr[i] intValue];
 }
 
 - (void)loadSavedState {
@@ -651,6 +851,15 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     _totalPostTripleOpps    = (int)[ud integerForKey:@"cm_post3_opps"];
     _totalPostTripleSymHits = (int)[ud integerForKey:@"cm_post3_hits"];
     _dryStreak              = (int)[ud integerForKey:@"cm_dry_cnt"];
+    _trashStreak            = (int)[ud integerForKey:@"cm_trash_cnt"];
+    _pulseState             = (int)[ud integerForKey:@"cm_p_state"];
+    _burstLeft              = (int)[ud integerForKey:@"cm_p_bleft"];
+    _burstShotsCur          = (int)[ud integerForKey:@"cm_p_bcur"];
+    _retreatLeft            = (int)[ud integerForKey:@"cm_p_rleft"];
+    _totalBurstShots        = (int)[ud integerForKey:@"cm_p_btot"];
+    _pulseReason            = (int)[ud integerForKey:@"cm_p_reason"];
+    NSInteger s2            = [ud integerForKey:@"cm_since_2sym"];
+    if (s2 > 0) _spinsSince2Sym = (int)s2;
     NSInteger savedSym      = [ud integerForKey:@"cm_target_sym"];
     if (savedSym > 0) _targetSymId = (int32_t)savedSym;
 
@@ -680,6 +889,12 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         for (int i = 0; i < 4; i++) _hitsInState[i] = htArr[i].intValue;
     }
 
+    [self loadInt8:_brain.tot fromArray:[ud arrayForKey:@"cm_mk_tot"]];
+    [self loadInt8:_brain.n1  fromArray:[ud arrayForKey:@"cm_mk_n1"]];
+    [self loadInt8:_brain.n2  fromArray:[ud arrayForKey:@"cm_mk_n2"]];
+    [self loadInt8:_brain.h3  fromArray:[ud arrayForKey:@"cm_mk_h3"]];
+    [self loadInt8:_brain.h10 fromArray:[ud arrayForKey:@"cm_mk_h10"]];
+
     NSArray<NSString *> *rows = [ud arrayForKey:@"cm_csv_rows_v3"];
     if (!rows) rows = [ud arrayForKey:@"cm_csv_rows"];
     if (rows) [_csvRows addObjectsFromArray:rows];
@@ -697,6 +912,14 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     [ud setInteger:_totalPostTripleOpps forKey:@"cm_post3_opps"];
     [ud setInteger:_totalPostTripleSymHits forKey:@"cm_post3_hits"];
     [ud setInteger:_dryStreak forKey:@"cm_dry_cnt"];
+    [ud setInteger:_trashStreak forKey:@"cm_trash_cnt"];
+    [ud setInteger:_pulseState forKey:@"cm_p_state"];
+    [ud setInteger:_burstLeft forKey:@"cm_p_bleft"];
+    [ud setInteger:_burstShotsCur forKey:@"cm_p_bcur"];
+    [ud setInteger:_retreatLeft forKey:@"cm_p_rleft"];
+    [ud setInteger:_totalBurstShots forKey:@"cm_p_btot"];
+    [ud setInteger:_pulseReason forKey:@"cm_p_reason"];
+    [ud setInteger:_spinsSince2Sym forKey:@"cm_since_2sym"];
     [ud setInteger:_targetSymId forKey:@"cm_target_sym"];
     if (_webhookURL) [ud setObject:_webhookURL forKey:@"cm_webhook_url"];
 
@@ -710,11 +933,17 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 
     [ud setObject:@[@(_spinsInState[0]), @(_spinsInState[1]), @(_spinsInState[2]), @(_spinsInState[3])] forKey:@"cm_bt_spins"];
     [ud setObject:@[@(_hitsInState[0]),  @(_hitsInState[1]),  @(_hitsInState[2]),  @(_hitsInState[3])]  forKey:@"cm_bt_hits"];
+
+    [ud setObject:[self arrayFromInt8:_brain.tot] forKey:@"cm_mk_tot"];
+    [ud setObject:[self arrayFromInt8:_brain.n1]  forKey:@"cm_mk_n1"];
+    [ud setObject:[self arrayFromInt8:_brain.n2]  forKey:@"cm_mk_n2"];
+    [ud setObject:[self arrayFromInt8:_brain.h3]  forKey:@"cm_mk_h3"];
+    [ud setObject:[self arrayFromInt8:_brain.h10] forKey:@"cm_mk_h10"];
     [ud setObject:_csvRows forKey:@"cm_csv_rows_v3"];
     [ud synchronize];
 }
 
-// ======================== KEO LICH SU TU GOOGLE SHEETS VE IPAD ========================
+// ======================== KEO LICH SU + NAO MARKOV TU SHEETS ========================
 - (void)pullHistoryFromGoogleSheetsForce:(BOOL)force {
     if (![self hasValidWebhook]) return;
     NSString *encAcc = [self.accountTag stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
@@ -724,7 +953,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"GET";
-    req.timeoutInterval = 15.0;
+    req.timeoutInterval = 20.0;
 
     __weak CMCounterHUD *weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
@@ -739,12 +968,14 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         NSArray *hitsArr = [dict[@"hits"] isKindOfClass:[NSArray class]] ? dict[@"hits"] : nil;
         NSArray *spinsArr = [dict[@"spins"] isKindOfClass:[NSArray class]] ? dict[@"spins"] : nil;
         NSArray *csvArr = [dict[@"csv_rows"] isKindOfClass:[NSArray class]] ? dict[@"csv_rows"] : nil;
+        NSDictionary *brainDict = [dict[@"brain"] isKindOfClass:[NSDictionary class]] ? dict[@"brain"] : nil;
         double avgGap = [dict[@"avg_gap"] doubleValue];
 
         dispatch_async(dispatch_get_main_queue(), ^{
             CMCounterHUD *strongSelf = weakSelf;
             if (!strongSelf) return;
 
+            BOOL updated = NO;
             size_t cloudCount = histArr ? histArr.count : 0;
             size_t localCount = strongSelf->_history3Sym.size();
 
@@ -769,11 +1000,33 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
                         if ([item isKindOfClass:[NSString class]]) [strongSelf.csvRows addObject:item];
                     }
                 }
-                strongSelf.lastReelText = [NSString stringWithFormat:@"Đã khôi phục %zu chu kỳ từ Sheets!", strongSelf->_history3Sym.size()];
+                updated = YES;
+            }
+
+            if (brainDict) {
+                NSArray *cTot = [brainDict[@"tot"] isKindOfClass:[NSArray class]] ? brainDict[@"tot"] : nil;
+                int cloudBrainSum = 0;
+                if (cTot.count == 8) {
+                    for (NSNumber *x in cTot) cloudBrainSum += x.intValue;
+                }
+                if (cloudBrainSum > 0 && (force || cloudBrainSum > strongSelf->_brain.totalSamples())) {
+                    [strongSelf loadInt8:strongSelf->_brain.tot fromArray:brainDict[@"tot"]];
+                    [strongSelf loadInt8:strongSelf->_brain.n1  fromArray:brainDict[@"n1"]];
+                    [strongSelf loadInt8:strongSelf->_brain.n2  fromArray:brainDict[@"n2"]];
+                    [strongSelf loadInt8:strongSelf->_brain.h3  fromArray:brainDict[@"h3"]];
+                    [strongSelf loadInt8:strongSelf->_brain.h10 fromArray:brainDict[@"h10"]];
+                    updated = YES;
+                }
+            }
+
+            if (updated) {
+                strongSelf.lastReelText = [NSString stringWithFormat:@"v6.2: Đã nạp %zu CK + %d mẫu hình!",
+                                           strongSelf->_history3Sym.size(), strongSelf->_brain.totalSamples()];
                 [strongSelf saveState];
                 [strongSelf refreshUI];
             } else if (force) {
-                strongSelf.lastReelText = [NSString stringWithFormat:@"Đã đồng bộ Sheets (%zu chu kỳ)", localCount];
+                strongSelf.lastReelText = [NSString stringWithFormat:@"v6.2: Đã đồng bộ (%zu CK | %d mẫu)",
+                                           localCount, strongSelf->_brain.totalSamples()];
                 [strongSelf refreshUI];
             }
         });
@@ -781,25 +1034,23 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     [task resume];
 }
 
-// ======================== DAY DU LIEU LEN GOOGLE SHEETS ========================
+// ======================== DAY DU LIEU LEN SHEETS ========================
 - (NSString *)buildSummaryText {
     int totSpins = _spinsInState[0] + _spinsInState[1] + _spinsInState[2] + _spinsInState[3];
     int totHits  = _hitsInState[0] + _hitsInState[1] + _hitsInState[2] + _hitsInState[3];
-    int hotSpins = _spinsInState[1] + _spinsInState[2];
-    int hotHits  = _hitsInState[1] + _hitsInState[2];
+    int redSpins = _spinsInState[2];
+    int redHits  = _hitsInState[2];
     double allRate = (totSpins > 0) ? (100.0 * totHits / totSpins) : 0.0;
-    double hotRate = (hotSpins > 0) ? (100.0 * hotHits / hotSpins) : 0.0;
-    double lift    = (allRate > 1e-6) ? (hotRate / allRate) : 0.0;
-    double post3   = (_totalPostTripleOpps > 0) ? (100.0 * _totalPostTripleSymHits / _totalPostTripleOpps) : 0.0;
+    double redRate = (redSpins > 0) ? (100.0 * redHits / redSpins) : 0.0;
+    double lift    = (allRate > 1e-6) ? (redRate / allRate) : 0.0;
 
     return [NSString stringWithFormat:
-            @"Xanh: %d/%d | Vang: %d/%d | Do: %d/%d | Tim: %d/%d | Do+Vang: %.1f%% (Lift %.2fx) | Sym sau bo 3: %d/%d (%.1f%%)",
+            @"[v6.2 Nhap-Xa-Nang] X:%d/%d Ha/Cho:%d/%d BanDo:%d/%d CatLo:%d/%d | Lift %.2fx | Brain:%d",
             _hitsInState[0], _spinsInState[0],
             _hitsInState[1], _spinsInState[1],
             _hitsInState[2], _spinsInState[2],
             _hitsInState[3], _spinsInState[3],
-            totHits > 0 ? 100.0 * hotHits / totHits : 0.0, lift,
-            _totalPostTripleSymHits, _totalPostTripleOpps, post3];
+            lift, _brain.totalSamples()];
 }
 
 - (void)pushPayloadToGoogleDocs:(NSDictionary *)payload statusPrefix:(NSString *)prefix {
@@ -826,8 +1077,8 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
             CMCounterHUD *strongSelf = weakSelf;
             if (!strongSelf) return;
             strongSelf.lastReelText = ok
-                ? [NSString stringWithFormat:@"%@ -> Đã tự gửi Sheets!", prefix]
-                : [NSString stringWithFormat:@"%@ (Chưa gửi được)", prefix];
+                ? [NSString stringWithFormat:@"%@ -> Đã lưu Sheets!", prefix]
+                : [NSString stringWithFormat:@"%@ (Lỗi mạng Sheets)", prefix];
             [strongSelf refreshUI];
         });
     }];
@@ -865,94 +1116,99 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 - (void)setupUI {
     if (self.panelView) return;
 
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(16, 60, 248, 252)];
-    panel.backgroundColor = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.92];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(14, 58, 274, 266)];
+    panel.backgroundColor = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.93];
     panel.layer.cornerRadius = 14;
     panel.layer.borderWidth = 1.5;
     panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
     panel.clipsToBounds = YES;
     [panel addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
 
-    [panel addSubview:[self makeBtn:@"—" frame:CGRectMake(216, 6, 26, 22)
-                                 bg:[UIColor colorWithWhite:1.0 alpha:0.14]
+    [panel addSubview:[self makeBtn:@"—" frame:CGRectMake(236, 5, 32, 24)
+                                 bg:[UIColor colorWithWhite:1.0 alpha:0.20]
                                  fg:UIColor.whiteColor sel:@selector(onMinimize)]];
 
-    self.badgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 204, 17)];
-    self.badgeLabel.font = [UIFont boldSystemFontOfSize:11];
+    self.badgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 224, 19)];
+    self.badgeLabel.font = [UIFont boldSystemFontOfSize:11.5];
     self.badgeLabel.textAlignment = NSTextAlignmentCenter;
+    self.badgeLabel.adjustsFontSizeToFitWidth = YES;
+    self.badgeLabel.minimumScaleFactor = 0.78;
     [panel addSubview:self.badgeLabel];
 
-    self.tierLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 23, 204, 14)];
-    self.tierLabel.font = [UIFont boldSystemFontOfSize:10];
+    self.tierLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 25, 224, 14)];
+    self.tierLabel.font = [UIFont boldSystemFontOfSize:9.5];
     self.tierLabel.textAlignment = NSTextAlignmentCenter;
     self.tierLabel.textColor = [UIColor colorWithRed:0.62 green:0.86 blue:1.0 alpha:1.0];
     [panel addSubview:self.tierLabel];
 
-    self.spinLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 37, 232, 42)];
-    self.spinLabel.font = [UIFont monospacedDigitSystemFontOfSize:38 weight:UIFontWeightHeavy];
+    self.spinLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 39, 258, 38)];
+    self.spinLabel.font = [UIFont monospacedDigitSystemFontOfSize:34 weight:UIFontWeightHeavy];
     self.spinLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.spinLabel];
 
-    self.hotzoneLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 80, 232, 17)];
-    self.hotzoneLabel.font = [UIFont boldSystemFontOfSize:12];
-    self.hotzoneLabel.textAlignment = NSTextAlignmentCenter;
-    [panel addSubview:self.hotzoneLabel];
+    self.zoneLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 78, 258, 15)];
+    self.zoneLabel.font = [UIFont boldSystemFontOfSize:10.5];
+    self.zoneLabel.textAlignment = NSTextAlignmentCenter;
+    [panel addSubview:self.zoneLabel];
 
-    self.detailLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 98, 232, 15)];
-    self.detailLabel.font = [UIFont systemFontOfSize:10.5];
-    self.detailLabel.textAlignment = NSTextAlignmentCenter;
-    [panel addSubview:self.detailLabel];
+    self.cmd12Label = [[UILabel alloc] initWithFrame:CGRectMake(8, 97, 258, 22)];
+    self.cmd12Label.font = [UIFont boldSystemFontOfSize:10.5];
+    self.cmd12Label.textAlignment = NSTextAlignmentCenter;
+    self.cmd12Label.layer.cornerRadius = 6;
+    self.cmd12Label.clipsToBounds = YES;
+    self.cmd12Label.adjustsFontSizeToFitWidth = YES;
+    self.cmd12Label.minimumScaleFactor = 0.78;
+    [panel addSubview:self.cmd12Label];
 
-    self.scoreLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 114, 232, 14)];
-    self.scoreLabel.font = [UIFont boldSystemFontOfSize:10];
+    self.scoreLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 123, 258, 14)];
+    self.scoreLabel.font = [UIFont systemFontOfSize:10];
     self.scoreLabel.textAlignment = NSTextAlignmentCenter;
-    self.scoreLabel.textColor = [UIColor colorWithRed:0.98 green:0.86 blue:0.55 alpha:1.0];
     [panel addSubview:self.scoreLabel];
 
-    self.raLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 131, 228, 15)];
+    self.raLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 140, 254, 15)];
     self.raLabel.font = [UIFont boldSystemFontOfSize:10.5];
     [panel addSubview:self.raLabel];
 
-    self.dryLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 148, 228, 15)];
-    self.dryLabel.font = [UIFont systemFontOfSize:10.5];
+    self.dryLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 157, 254, 15)];
+    self.dryLabel.font = [UIFont systemFontOfSize:10];
     [panel addSubview:self.dryLabel];
 
-    self.lastReelLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 165, 228, 15)];
+    self.lastReelLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 174, 254, 15)];
     self.lastReelLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightMedium];
     self.lastReelLabel.textColor = [UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:1.0];
     [panel addSubview:self.lastReelLabel];
 
     UIColor *darkBtn = [UIColor colorWithWhite:1.0 alpha:0.15];
-    [panel addSubview:[self makeBtn:@"-1" frame:CGRectMake(8, 186, 32, 24) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onMinus)]];
-    [panel addSubview:[self makeBtn:@"+1" frame:CGRectMake(44, 186, 32, 24) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onPlus)]];
-    [panel addSubview:[self makeBtn:@"Nổ 3 Sym" frame:CGRectMake(80, 186, 86, 24)
+    [panel addSubview:[self makeBtn:@"-1" frame:CGRectMake(8, 196, 36, 26) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onMinus)]];
+    [panel addSubview:[self makeBtn:@"+1" frame:CGRectMake(48, 196, 36, 26) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onPlus)]];
+    [panel addSubview:[self makeBtn:@"Nổ 3 Sym" frame:CGRectMake(88, 196, 96, 26)
                                  bg:[UIColor colorWithRed:0.95 green:0.55 blue:0.66 alpha:1.0]
                                  fg:UIColor.blackColor sel:@selector(onManual3Sym)]];
-    [panel addSubview:[self makeBtn:@"Về 0" frame:CGRectMake(170, 186, 70, 24) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onReset0)]];
+    [panel addSubview:[self makeBtn:@"Về 0" frame:CGRectMake(188, 196, 78, 26) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onReset0)]];
 
-    self.xrayBtn = [self makeBtn:@"X-Ray" frame:CGRectMake(8, 216, 54, 24)
+    self.xrayBtn = [self makeBtn:@"X-Ray" frame:CGRectMake(8, 228, 58, 26)
                               bg:[UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.35]
                               fg:UIColor.whiteColor sel:@selector(onToggleXRay)];
     [panel addSubview:self.xrayBtn];
 
-    self.symModeBtn = [self makeBtn:@"Sym:30" frame:CGRectMake(66, 216, 56, 24)
+    self.symModeBtn = [self makeBtn:@"Sym:30" frame:CGRectMake(70, 228, 62, 26)
                                  bg:[UIColor colorWithRed:0.54 green:0.71 blue:0.98 alpha:0.35]
                                  fg:UIColor.whiteColor sel:@selector(onCycleSymId)];
     [panel addSubview:self.symModeBtn];
 
-    self.syncBtn = [self makeBtn:@"Doc:OFF" frame:CGRectMake(126, 216, 62, 24)
+    self.syncBtn = [self makeBtn:@"Doc:OFF" frame:CGRectMake(136, 228, 72, 26)
                               bg:[UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:0.35]
                               fg:UIColor.whiteColor sel:@selector(onTapSyncBtn)];
     [panel addSubview:self.syncBtn];
 
-    [panel addSubview:[self makeBtn:@"Xóa" frame:CGRectMake(192, 216, 48, 24)
+    [panel addSubview:[self makeBtn:@"Xóa" frame:CGRectMake(212, 228, 54, 26)
                                  bg:[UIColor colorWithRed:0.95 green:0.35 blue:0.35 alpha:0.35]
                                  fg:UIColor.whiteColor sel:@selector(onClearHistory)]];
 
     self.panelView = panel;
 
     UIButton *bubble = [UIButton buttonWithType:UIButtonTypeSystem];
-    bubble.frame = CGRectMake(16, 60, 54, 54);
+    bubble.frame = CGRectMake(14, 58, 54, 54);
     bubble.layer.cornerRadius = 27;
     bubble.layer.borderWidth = 2.0;
     bubble.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
@@ -963,7 +1219,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     bubble.hidden = YES;
     self.miniBubble = bubble;
 
-    UIView *xp = [[UIView alloc] initWithFrame:CGRectMake(272, 60, 214, 248)];
+    UIView *xp = [[UIView alloc] initWithFrame:CGRectMake(294, 58, 214, 248)];
     xp.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.93];
     xp.layer.cornerRadius = 14;
     xp.layer.borderWidth = 1.5;
@@ -1114,7 +1370,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     [self refreshUI];
 }
 
-- (void)onReset0 {
+- (void)resetCycleCounters {
     self.currentSpin = 0;
     self.raidCount = 0;
     self.attackCount = 0;
@@ -1124,15 +1380,28 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     self.symAfterTripleCycle = 0;
     self.lastSpinTripleType = 0;
     self.dryStreak = 0;
-    _recentSymWindow.clear();
+    self.trashStreak = 0;
+    self.spinsSince2Sym = 999;
+    self.pulseState = 0;
+    self.burstLeft = 0;
+    self.burstShotsCur = 0;
+    self.retreatLeft = 0;
+    self.totalBurstShots = 0;
+    self.pulseReason = 0;
+    _twoSymWindow.clear();
+    _recentStates.clear();
+}
+
+- (void)onReset0 {
+    [self resetCycleCounters];
     [self.currentCycleLogs removeAllObjects];
     [self saveState];
     [self refreshUI];
 }
 
 - (void)onManual3Sym {
-    int triples = self.raidCount + self.attackCount + self.tripleSpinCount + self.tripleShieldCount;
-    HotZoneResult curPred = cm_predict_v3(_history3Sym, self.currentSpin, [self recentSymHits10], triples);
+    V62Prediction curPred = cm_predict_v62(_history3Sym, self.currentSpin, _recentStates, _brain, [self currentV62Context]);
+    [self creditBrainFor3SymHit];
     [self log3SymHitWithSource:@"Manual" statusAtHit:curPred.status];
 }
 
@@ -1144,7 +1413,6 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     [self refreshUI];
 }
 
-// Bam nut Doc:ON/OFF -> tu nhan link moi neu co trong Clipboard, dong thoi keo ngay du lieu cu tu Sheets ve
 - (void)onTapSyncBtn {
     NSString *clip = [[UIPasteboard generalPasteboard].string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (clip && [clip hasPrefix:@"https://script.google.com/macros/s/"]) {
@@ -1166,24 +1434,35 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 - (void)onClearHistory {
     _history3Sym.clear();
     _symGaps.clear();
-    _recentSymWindow.clear();
     for (int i = 0; i < 4; i++) { _spinsInState[i] = 0; _hitsInState[i] = 0; }
+    _brain = MarkovBrain();
     [self.csvRows removeAllObjects];
     [self.currentCycleLogs removeAllObjects];
-    self.currentSpin = 0;
-    self.raidCount = 0;
-    self.attackCount = 0;
-    self.tripleSpinCount = 0;
-    self.tripleShieldCount = 0;
-    self.sym12CountCycle = 0;
-    self.symAfterTripleCycle = 0;
     self.totalPostTripleOpps = 0;
     self.totalPostTripleSymHits = 0;
-    self.lastSpinTripleType = 0;
-    self.dryStreak = 0;
+    [self resetCycleCounters];
     self.lastReelText = @"Đã xóa lịch sử trên máy (bấm Doc để kéo lại).";
     [self saveState];
     [self refreshUI];
+}
+
+- (void)creditBrainFor3SymHit {
+    bool seen3[8] = {false};
+    bool seen10[8] = {false};
+    int sz = (int)_recentStates.size();
+    for (int i = sz - 1; i >= 0; i--) {
+        int lag = sz - i;
+        int st = _recentStates[i];
+        if (st < 0 || st >= 8) continue;
+        if (lag <= 3 && !seen3[st]) {
+            _brain.h3[st] += 1;
+            seen3[st] = true;
+        }
+        if (lag <= 10 && !seen10[st]) {
+            _brain.h10[st] += 1;
+            seen10[st] = true;
+        }
+    }
 }
 
 - (void)log3SymHitWithSource:(NSString *)source statusAtHit:(int)stAtHit {
@@ -1195,9 +1474,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         avgGap /= _symGaps.size();
     }
 
-    if (stAtHit >= 0 && stAtHit < 4) {
-        _hitsInState[stAtHit] += 1;
-    }
+    if (stAtHit >= 0 && stAtHit < 4) _hitsInState[stAtHit] += 1;
 
     _history3Sym.push_back(spins);
     NSUInteger cycNo = _history3Sym.size();
@@ -1226,16 +1503,7 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     }
 
     self.lastReelText = [NSString stringWithFormat:@"%@ (H:%d B:%d)", hitMsg, self.raidCount, self.attackCount];
-    self.currentSpin = 0;
-    self.raidCount = 0;
-    self.attackCount = 0;
-    self.tripleSpinCount = 0;
-    self.tripleShieldCount = 0;
-    self.sym12CountCycle = 0;
-    self.symAfterTripleCycle = 0;
-    self.lastSpinTripleType = 0;
-    self.dryStreak = 0;
-    _recentSymWindow.clear();
+    [self resetCycleCounters];
     [self.currentCycleLogs removeAllObjects];
     [self saveState];
     [self refreshUI];
@@ -1339,31 +1607,30 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
 }
 
 - (void)refreshUI {
-    int triples = self.raidCount + self.attackCount + self.tripleSpinCount + self.tripleShieldCount;
-    HotZoneResult pred = cm_predict_v3(_history3Sym, self.currentSpin, [self recentSymHits10], triples);
+    V62Prediction pred = cm_predict_v62(_history3Sym, self.currentSpin, _recentStates, _brain, [self currentV62Context]);
 
     UIColor *bgColor, *accentColor, *fgColor;
-    NSString *badge = pred.badgeText;
+    NSString *badge = pred.cmd3SymText;
 
     if (!self.hookedOnce) {
-        bgColor     = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.92];
+        bgColor     = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.93];
         accentColor = [UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:1.0];
         fgColor     = [UIColor colorWithRed:0.82 green:0.85 blue:0.96 alpha:1.0];
         badge       = @"ĐANG KẾT NỐI GAME...";
     } else if (pred.status == 2) {
-        bgColor     = [UIColor colorWithRed:0.38 green:0.08 blue:0.12 alpha:0.93];
-        accentColor = [UIColor colorWithRed:1.00 green:0.42 blue:0.51 alpha:1.0];
-        fgColor     = [UIColor colorWithRed:1.00 green:0.90 blue:0.92 alpha:1.0];
+        bgColor     = [UIColor colorWithRed:0.44 green:0.06 blue:0.10 alpha:0.95];
+        accentColor = [UIColor colorWithRed:1.00 green:0.45 blue:0.52 alpha:1.0];
+        fgColor     = [UIColor colorWithRed:1.00 green:0.92 blue:0.94 alpha:1.0];
     } else if (pred.status == 1) {
-        bgColor     = [UIColor colorWithRed:0.33 green:0.24 blue:0.07 alpha:0.93];
-        accentColor = [UIColor colorWithRed:0.99 green:0.88 blue:0.55 alpha:1.0];
-        fgColor     = [UIColor colorWithRed:1.00 green:0.95 blue:0.82 alpha:1.0];
+        bgColor     = [UIColor colorWithRed:0.34 green:0.24 blue:0.06 alpha:0.95];
+        accentColor = [UIColor colorWithRed:0.99 green:0.88 blue:0.50 alpha:1.0];
+        fgColor     = [UIColor colorWithRed:1.00 green:0.95 blue:0.84 alpha:1.0];
     } else if (pred.status == 3) {
-        bgColor     = [UIColor colorWithRed:0.24 green:0.10 blue:0.34 alpha:0.93];
-        accentColor = [UIColor colorWithRed:0.84 green:0.65 blue:1.00 alpha:1.0];
+        bgColor     = [UIColor colorWithRed:0.24 green:0.09 blue:0.35 alpha:0.95];
+        accentColor = [UIColor colorWithRed:0.86 green:0.66 blue:1.00 alpha:1.0];
         fgColor     = [UIColor colorWithRed:0.94 green:0.88 blue:1.00 alpha:1.0];
     } else {
-        bgColor     = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.92];
+        bgColor     = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.93];
         accentColor = [UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:1.0];
         fgColor     = [UIColor colorWithRed:0.82 green:0.85 blue:0.96 alpha:1.0];
     }
@@ -1375,41 +1642,50 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     self.badgeLabel.text = badge;
     self.badgeLabel.textColor = accentColor;
 
-    NSString *tName = (pred.detectedTier == 4) ? @"ĐỈNH" : (pred.detectedTier == 3 ? @"CAO" : (pred.detectedTier == 2 ? @"TRUNG" : @"THẤP"));
-    self.tierLabel.text = [NSString stringWithFormat:@"Mốc %@%@ | Mồi 10v: %d",
-                           tName, pred.reboundMode ? @" (Trả lễ)" : @"", [self recentSymHits10]];
+    self.tierLabel.text = [NSString stringWithFormat:@"v6.2 NHẤP-XẢ-NÂNG (%d mẫu)%@",
+                           _brain.totalSamples(), pred.reboundMode ? @" • TRẢ LỄ" : @""];
 
     self.spinLabel.text = [NSString stringWithFormat:@"%d", self.currentSpin];
     self.spinLabel.textColor = accentColor;
-    self.hotzoneLabel.text = pred.rangeText;
-    self.hotzoneLabel.textColor = accentColor;
-    self.detailLabel.text = pred.probText;
-    self.detailLabel.textColor = fgColor;
+
+    self.zoneLabel.text = pred.zoneSubText;
+    self.zoneLabel.textColor = fgColor;
+
+    self.cmd12Label.text = pred.cmd12SymText;
+    if (pred.sym12Hot) {
+        self.cmd12Label.backgroundColor = [UIColor colorWithRed:0.98 green:0.74 blue:0.14 alpha:0.92];
+        self.cmd12Label.textColor = UIColor.blackColor;
+    } else {
+        self.cmd12Label.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        self.cmd12Label.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    }
 
     int totSpins = _spinsInState[0] + _spinsInState[1] + _spinsInState[2] + _spinsInState[3];
     int totHits  = _hitsInState[0] + _hitsInState[1] + _hitsInState[2] + _hitsInState[3];
-    int hotSpins = _spinsInState[1] + _spinsInState[2];
-    int hotHits  = _hitsInState[1] + _hitsInState[2];
-    if (totHits > 0 && totSpins > 0) {
-        double lift = (hotSpins > 0) ? (((double)hotHits / hotSpins) / ((double)totHits / totSpins)) : 0.0;
-        self.scoreLabel.text = [NSString stringWithFormat:@"Chấm điểm Đ/V: %d/%d nổ (%.0f%% | %.1fx)",
-                                hotHits, totHits, 100.0 * hotHits / totHits, lift];
-    } else {
-        self.scoreLabel.text = @"Chấm điểm: Đang gom dữ liệu Backtest...";
+    int redSpins = _spinsInState[2];
+    int redHits  = _hitsInState[2];
+    double meanHist = 0.0;
+    if (!_history3Sym.empty()) {
+        for (int v : _history3Sym) meanHist += v;
+        meanHist /= _history3Sym.size();
     }
+    if (totHits > 0 && totSpins > 0) {
+        double lift = (redSpins > 0) ? (((double)redHits / redSpins) / ((double)totHits / totSpins)) : 0.0;
+        self.scoreLabel.text = [NSString stringWithFormat:@"Nhịp Đỏ: %d/%d nổ (Lift %.1fx) | TB: %.0f (%zu)",
+                                redHits, totHits, lift, meanHist, _history3Sym.size()];
+    } else {
+        self.scoreLabel.text = [NSString stringWithFormat:@"TB chu kỳ: %.0f (%zu) | Đang tích lũy...",
+                                meanHist, _history3Sym.size()];
+    }
+    self.scoreLabel.textColor = fgColor;
 
     self.raLabel.text = [NSString stringWithFormat:@"Heo:%d  Búa:%d  Spin:%d  Khiên:%d",
                          self.raidCount, self.attackCount, self.tripleSpinCount, self.tripleShieldCount];
     self.raLabel.textColor = fgColor;
 
-    NSString *avgTxt = @"--";
-    if (!_symGaps.empty()) {
-        double s = 0.0;
-        for (int g : _symGaps) s += g;
-        avgTxt = [NSString stringWithFormat:@"%.1f", s / _symGaps.size()];
-    }
-    self.dryLabel.text = [NSString stringWithFormat:@"Tịt:%d (TB:%@) | Sym sau 3: %d/%d",
-                          self.dryStreak, avgTxt, self.totalPostTripleSymHits, self.totalPostTripleOpps];
+    NSString *avgTxt = _symGaps.empty() ? @"--" : [NSString stringWithFormat:@"%.1f", [self currentAvgGap]];
+    self.dryLabel.text = [NSString stringWithFormat:@"Tịt:%d (TB:%@) | 2-Sym(15v):%d | Rác:%d",
+                          self.dryStreak, avgTxt, [self twoSymCountInLast:15], self.trashStreak];
     self.dryLabel.textColor = fgColor;
     self.lastReelLabel.text = self.lastReelText;
 
@@ -1454,8 +1730,8 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
             self.hookedOnce = YES;
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.lastReelText = [self hasValidWebhook]
-                    ? [NSString stringWithFormat:@"Đã nối (%@) — Sync 2 chiều ON!", self.accountTag]
-                    : [NSString stringWithFormat:@"Đã nối (%@) — Chưa gắn link Sheets", self.accountTag];
+                    ? [NSString stringWithFormat:@"v6.2 (%@) — Nhấp-Xả-Nâng ON!", self.accountTag]
+                    : [NSString stringWithFormat:@"v6.2 (%@) — Chưa gắn link Sheets", self.accountTag];
                 [self refreshUI];
                 if (!self.didInitialPull && [self hasValidWebhook]) {
                     self.didInitialPull = YES;
@@ -1487,8 +1763,15 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
     self.lastResultPtr = resPtr;
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        int triplesBefore = self.raidCount + self.attackCount + self.tripleSpinCount + self.tripleShieldCount;
-        HotZoneResult prePred = cm_predict_v3(self->_history3Sym, self.currentSpin + 1, [self recentSymHits10], triplesBefore);
+        NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
+        int dtSec = 0;
+        if (self.lastSpinTimestamp > 0) {
+            dtSec = (int)std::min(9999.0, std::max(0.0, nowTs - self.lastSpinTimestamp));
+        }
+        self.lastSpinTimestamp = nowTs;
+
+        // Lay dung trang thai bang vua hien cho nguoi choi ngay truoc nhat bam nay
+        V62Prediction prePred = cm_predict_v62(self->_history3Sym, self.currentSpin, self->_recentStates, self->_brain, [self currentV62Context]);
         int predSt = (prePred.status >= 0 && prePred.status < 4) ? prePred.status : 0;
         self->_spinsInState[predSt] += 1;
 
@@ -1500,8 +1783,10 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         BOOL is3Hammer = (s1 == 3 && s2 == 3 && s3 == 3);
         BOOL is3Spin   = (s1 == 6 && s2 == 6 && s3 == 6);
         BOOL is3Shield = (s1 == 5 && s2 == 5 && s3 == 5);
+        BOOL is3Bag    = (s1 == 2 && s2 == 2 && s3 == 2);
+        BOOL is3Coin   = (s1 == 1 && s2 == 1 && s3 == 1);
 
-        int curTripleType = is3Pig ? 1 : (is3Hammer ? 2 : (is3Spin ? 3 : (is3Shield ? 4 : 0)));
+        int curTripleType = is3Pig ? 1 : (is3Hammer ? 2 : (is3Spin ? 3 : (is3Shield ? 4 : ((is3Bag || is3Coin) ? 5 : 0))));
 
         if (self.lastSpinTripleType > 0) {
             self.totalPostTripleOpps += 1;
@@ -1512,9 +1797,11 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         }
         self.lastSpinTripleType = curTripleType;
 
+        int twoSym15 = [self twoSymCountInLast:15];
         if (self.currentCycleLogs.count < 300) {
-            NSString *slog = [NSString stringWithFormat:@"%d,%d,%d,%d,%d,%d,%d,%.0f",
-                              self.currentSpin, s1, s2, s3, nSym, curTripleType, predSt, prePred.pNext10 * 100.0];
+            NSString *slog = [NSString stringWithFormat:@"%d,%d,%d,%d,%d,%d,%d,%.0f,%d,%d",
+                              self.currentSpin, s1, s2, s3, nSym, curTripleType, predSt,
+                              prePred.pNext10 * 100.0, twoSym15, dtSec];
             [self.currentCycleLogs addObject:slog];
         }
 
@@ -1528,25 +1815,142 @@ static HotZoneResult cm_predict_v3(const std::vector<int> &history,
         if (is3Shield) self.tripleShieldCount += 1;
 
         if (nSym == 3) {
+            [self creditBrainFor3SymHit];
             [self log3SymHitWithSource:@"Auto" statusAtHit:predSt];
             return;
         }
 
-        if (nSym == 1 || nSym == 2) {
+        // Cap nhat Nao Markov & lich su hinh
+        if (!self->_recentStates.empty()) {
+            int prevSt = self->_recentStates.back();
+            if (prevSt >= 0 && prevSt < 8) {
+                if (nSym == 1) self->_brain.n1[prevSt] += 1;
+                else if (nSym == 2) self->_brain.n2[prevSt] += 1;
+            }
+        }
+        int curSt = cm_classify_state(s1, s2, s3, nSym, curTripleType);
+        self->_brain.tot[curSt] += 1;
+        self->_recentStates.push_back(curSt);
+        if (self->_recentStates.size() > 10) {
+            self->_recentStates.erase(self->_recentStates.begin());
+        }
+
+        self->_twoSymWindow.push_back(nSym == 2 ? 1 : 0);
+        if (self->_twoSymWindow.size() > 20) {
+            self->_twoSymWindow.erase(self->_twoSymWindow.begin());
+        }
+
+        if (nSym == 2) {
             self.sym12CountCycle += 1;
             int gap = self.dryStreak + 1;
             self->_symGaps.push_back(gap);
-            if (self->_symGaps.size() > 500) {
-                self->_symGaps.erase(self->_symGaps.begin());
-            }
+            if (self->_symGaps.size() > 500) self->_symGaps.erase(self->_symGaps.begin());
             self.dryStreak = 0;
-            self->_recentSymWindow.push_back(1);
+            self.trashStreak = 0;
+            self.spinsSince2Sym = 1;
+        } else if (nSym == 1) {
+            self.sym12CountCycle += 1;
+            int gap = self.dryStreak + 1;
+            self->_symGaps.push_back(gap);
+            if (self->_symGaps.size() > 500) self->_symGaps.erase(self->_symGaps.begin());
+            self.dryStreak = 0;
+            self.trashStreak = 0;
+            if (self.spinsSince2Sym < 900) self.spinsSince2Sym += 1;
+        } else if (curTripleType > 0) {
+            self.dryStreak += 1;
+            self.trashStreak = 0;
+            if (self.spinsSince2Sym < 900) self.spinsSince2Sym += 1;
         } else {
             self.dryStreak += 1;
-            self->_recentSymWindow.push_back(0);
+            self.trashStreak += 1;
+            if (self.spinsSince2Sym < 900) self.spinsSince2Sym += 1;
         }
-        if (self->_recentSymWindow.size() > 10) {
-            self->_recentSymWindow.erase(self->_recentSymWindow.begin());
+
+        // ======================== CHUYEN TRANG THAI MAY NHAP - XA - NANG ========================
+        V62Prediction afterZone = cm_predict_v62(self->_history3Sym, self.currentSpin, self->_recentStates, self->_brain, [self currentV62Context]);
+        double avgGapNow = [self currentAvgGap];
+
+        if (self.pulseState == 1 || (self.pulseState == 0 && predSt == 2)) {
+            // Nguoi choi vua ban 1 vien dan o nhip Do
+            if (self.pulseState == 0) {
+                self.pulseState = 1;
+                self.burstLeft = 2;
+                self.burstShotsCur = 0;
+            }
+            self.totalBurstShots += 1;
+            self.burstShotsCur += 1;
+            self.burstLeft -= 1;
+
+            if (nSym == 2 && self.burstShotsCur < 3 && self.totalBurstShots < 10) {
+                // Vua nha 2-Sym -> boi them dung 1 phat roi moi ha
+                self.burstLeft = 1;
+                self.pulseReason = 2;
+            } else if (self.burstLeft <= 0) {
+                if (self.totalBurstShots >= 10) {
+                    // Het 10 vien dan -> ep cat lo x1 trong 14 vong
+                    self.pulseState = 3;
+                    self.retreatLeft = 14;
+                    self.burstShotsCur = 0;
+                    self.pulseReason = 0;
+                } else {
+                    // Tu tinh so phat can ha x1 (2-4 phat) tuy vi tri dinh & do tit Sym
+                    int rSpins = 3;
+                    if (afterZone.inMicro) {
+                        rSpins = (self.dryStreak >= 4) ? 2 : 3;
+                    } else if (afterZone.inMacro) {
+                        rSpins = (avgGapNow >= 4.8 && self.dryStreak < 4) ? 4 : 3;
+                    } else {
+                        rSpins = 4;
+                    }
+                    self.pulseState = 2;
+                    self.retreatLeft = rSpins;
+                    self.burstShotsCur = 0;
+                    self.pulseReason = 0;
+                }
+            }
+        } else if (self.pulseState == 2) {
+            // Dang o nhip Ha x1 xa rac
+            self.retreatLeft -= 1;
+            if (nSym == 2 && (afterZone.inMacro || afterZone.inMicro) && self.totalBurstShots < 10) {
+                // Nha 2-Sym ngay trong luc ha x1 -> huy xa, nang lai ngay!
+                self.pulseState = 1;
+                self.burstLeft = 2;
+                self.burstShotsCur = 0;
+                self.retreatLeft = 0;
+                self.pulseReason = 1;
+            } else if (self.retreatLeft <= 0) {
+                if ((afterZone.inMacro || afterZone.inMicro || afterZone.hot2Sym) && self.totalBurstShots < 10) {
+                    // Het so phat xa x1 va van trong vung nong -> nang lai 2 phat moi!
+                    self.pulseState = 1;
+                    self.burstLeft = 2;
+                    self.burstShotsCur = 0;
+                    self.pulseReason = 3;
+                } else {
+                    // Da qua khoi vung nong -> ve cho x1 binh thuong
+                    self.pulseState = 0;
+                    self.burstLeft = 0;
+                    self.burstShotsCur = 0;
+                    self.pulseReason = 0;
+                }
+            }
+        } else if (self.pulseState == 3) {
+            // Dang trong giai doan nghi cat lo sau 10 dan
+            self.retreatLeft -= 1;
+            if (self.retreatLeft <= 0) {
+                self.pulseState = 0;
+                self.totalBurstShots = 0;
+                self.burstLeft = 0;
+                self.burstShotsCur = 0;
+                self.pulseReason = 0;
+            }
+        } else {
+            // Dang o trang thai cho (IDLE) -> kiem tra xem da cham cua vung nong chua
+            if (afterZone.triggerEntry && self.totalBurstShots < 10) {
+                self.pulseState = 1;
+                self.burstLeft = 2;
+                self.burstShotsCur = 0;
+                self.pulseReason = afterZone.hot2Sym ? 1 : 0;
+            }
         }
 
         self.lastReelText = [NSString stringWithFormat:@"Ra: %@ | %@ | %@ (%d,%d,%d)", n1, n2, n3, s1, s2, s3];
