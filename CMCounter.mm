@@ -8,7 +8,10 @@
 #include <algorithm>
 
 // ======================== DIA CHI BO NHO COIN MASTER 3.5.2800 ========================
-static constexpr uintptr_t kSlotMachineManagerTypeInfoRVA = 112228824ULL; // 0x6B079D8
+static constexpr uintptr_t kSlotMachineManagerTypeInfoRVA   = 112228824ULL; // 0x6B079D8
+static constexpr uintptr_t kHiddenItemsDataModelTypeInfoRVA = 112181520ULL; // 0x6AFC110
+
+// SlotMachineManager
 static constexpr uintptr_t kStaticOffset_Instance         = 0x10;
 static constexpr uintptr_t kOffset_CurrentSlotResult      = 0x188;
 static constexpr uintptr_t kOffset_SlotResult_Symbols     = 0x10;
@@ -16,9 +19,27 @@ static constexpr uintptr_t kOffset_Symbol1                = 0x10;
 static constexpr uintptr_t kOffset_Symbol2                = 0x14;
 static constexpr uintptr_t kOffset_Symbol3                = 0x18;
 
+// HiddenItemsDataModel -> HiddenItemsBoardDto -> HiddenItemsMissionData -> HiddenItemData
+static constexpr uintptr_t kOffset_HIModel_BoardDto       = 0x10;
+static constexpr uintptr_t kOffset_HIModel_IsEventEnded   = 0xA0;
+static constexpr uintptr_t kOffset_HIBoard_Mission        = 0x10;
+static constexpr uintptr_t kOffset_HIMission_Index        = 0x10;
+static constexpr uintptr_t kOffset_HIMission_GridW        = 0x18;
+static constexpr uintptr_t kOffset_HIMission_GridH        = 0x1C;
+static constexpr uintptr_t kOffset_HIMission_Cells        = 0x20;
+static constexpr uintptr_t kOffset_HIMission_Items        = 0x28;
+static constexpr uintptr_t kOffset_HIMission_Positions    = 0x30;
+
+static constexpr uintptr_t kOffset_HItem_SizeX            = 0x18;
+static constexpr uintptr_t kOffset_HItem_SizeY            = 0x1C;
+static constexpr uintptr_t kOffset_HItem_PosX             = 0x20;
+static constexpr uintptr_t kOffset_HItem_PosY             = 0x24;
+static constexpr uintptr_t kOffset_HItem_Orientation      = 0x28;
+static constexpr uintptr_t kOffset_HItem_State            = 0x2C;
+
 // ======================== DOC BO NHO THUAN TUY (100% KHONG VANG GAME) ========================
 static bool cm_safe_read(uintptr_t addr, void *out, size_t size) {
-    if (addr < 0x100000000ULL) return false;
+    if (addr < 0x100000000ULL || addr > 0x00007FFFFFFFFFFFULL) return false;
     vm_size_t outSize = 0;
     kern_return_t kr = vm_read_overwrite(
         mach_task_self(),
@@ -31,23 +52,23 @@ static bool cm_safe_read(uintptr_t addr, void *out, size_t size) {
 }
 
 static uintptr_t cm_get_unity_base() {
+    static uintptr_t cachedBase = 0;
+    if (cachedBase != 0) return cachedBase;
     uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; i++) {
         const char *name = _dyld_get_image_name(i);
         if (name && strstr(name, "UnityFramework.framework/UnityFramework")) {
-            return (uintptr_t)_dyld_get_image_header(i);
+            cachedBase = (uintptr_t)_dyld_get_image_header(i);
+            return cachedBase;
         }
     }
     return 0;
 }
 
 static uintptr_t cm_get_slot_manager_instance() {
-    static uintptr_t unityBase = 0;
     static ptrdiff_t cachedStaticFieldsOff = -1;
-    if (unityBase == 0) {
-        unityBase = cm_get_unity_base();
-        if (unityBase == 0) return 0;
-    }
+    uintptr_t unityBase = cm_get_unity_base();
+    if (unityBase == 0) return 0;
 
     uintptr_t klass = 0;
     if (!cm_safe_read(unityBase + kSlotMachineManagerTypeInfoRVA, &klass, sizeof(klass)) || klass == 0) {
@@ -77,6 +98,209 @@ static uintptr_t cm_get_slot_manager_instance() {
         return 0;
     }
     return inst;
+}
+
+// ======================== X-RAY DAO O (PURE vm_read_overwrite) ========================
+struct XRayItemRect {
+    int x = 0, y = 0, w = 1, h = 1;
+    int orientation = 0;
+    int state = 0;
+};
+
+struct XRayCellInfo {
+    int x = 0, y = 0;
+    int state = 0;
+};
+
+struct XRayBoardInfo {
+    bool valid = false;
+    int missionIdx = -1;
+    int gridW = 0;
+    int gridH = 0;
+    uintptr_t modelAddr = 0;
+    std::vector<XRayItemRect> items;
+    std::vector<XRayCellInfo> cells;
+};
+
+static bool cm_read_hidden_items_list(uintptr_t listPtr, std::vector<XRayItemRect> &outItems) {
+    if (listPtr < 0x100000000ULL) return false;
+    uintptr_t arrPtr = 0;
+    int32_t count = 0;
+    if (!cm_safe_read(listPtr + 0x10, &arrPtr, 8) || arrPtr < 0x100000000ULL) return false;
+    if (!cm_safe_read(listPtr + 0x18, &count, 4) || count <= 0 || count > 64) return false;
+
+    for (int i = 0; i < count; i++) {
+        uintptr_t itemObj = 0;
+        if (!cm_safe_read(arrPtr + 0x20 + (size_t)i * 8, &itemObj, 8) || itemObj < 0x100000000ULL) continue;
+        XRayItemRect r;
+        if (!cm_safe_read(itemObj + kOffset_HItem_SizeX, &r.w, 4)) continue;
+        if (!cm_safe_read(itemObj + kOffset_HItem_SizeY, &r.h, 4)) continue;
+        if (!cm_safe_read(itemObj + kOffset_HItem_PosX,  &r.x, 4)) continue;
+        if (!cm_safe_read(itemObj + kOffset_HItem_PosY,  &r.y, 4)) continue;
+        cm_safe_read(itemObj + kOffset_HItem_Orientation, &r.orientation, 4);
+        cm_safe_read(itemObj + kOffset_HItem_State, &r.state, 4);
+        if (r.w >= 1 && r.w <= 12 && r.h >= 1 && r.h <= 12 && r.x >= 0 && r.x < 16 && r.y >= 0 && r.y < 16) {
+            outItems.push_back(r);
+        }
+    }
+    return !outItems.empty();
+}
+
+static void cm_read_hidden_cells_list(uintptr_t listPtr, std::vector<XRayCellInfo> &outCells) {
+    if (listPtr < 0x100000000ULL) return;
+    uintptr_t arrPtr = 0;
+    int32_t count = 0;
+    if (!cm_safe_read(listPtr + 0x10, &arrPtr, 8) || arrPtr < 0x100000000ULL) return;
+    if (!cm_safe_read(listPtr + 0x18, &count, 4) || count <= 0 || count > 160) return;
+
+    for (int i = 0; i < count; i++) {
+        uintptr_t elem = arrPtr + 0x20 + (size_t)i * 12;
+        int32_t st = 0, cx = 0, cy = 0;
+        if (cm_safe_read(elem, &st, 4) && cm_safe_read(elem + 4, &cx, 4) && cm_safe_read(elem + 8, &cy, 4)) {
+            if (cx >= 0 && cx < 16 && cy >= 0 && cy < 16) {
+                outCells.push_back({cx, cy, st});
+            }
+        }
+    }
+}
+
+static bool cm_read_xray_from_model(uintptr_t modelAddr, uintptr_t expectedKlass, XRayBoardInfo &outBoard, bool &outEnded) {
+    if (modelAddr < 0x100000000ULL) return false;
+    if (expectedKlass != 0) {
+        uintptr_t k = 0;
+        if (!cm_safe_read(modelAddr, &k, 8) || k != expectedKlass) return false;
+    }
+
+    uintptr_t boardDto = 0;
+    if (!cm_safe_read(modelAddr + kOffset_HIModel_BoardDto, &boardDto, 8) || boardDto < 0x100000000ULL) return false;
+
+    uintptr_t mission = 0;
+    if (!cm_safe_read(boardDto + kOffset_HIBoard_Mission, &mission, 8) || mission < 0x100000000ULL) return false;
+
+    int32_t gw = 0, gh = 0, mIdx = -1;
+    if (!cm_safe_read(mission + kOffset_HIMission_GridW, &gw, 4)) return false;
+    if (!cm_safe_read(mission + kOffset_HIMission_GridH, &gh, 4)) return false;
+    if (gw < 2 || gw > 14 || gh < 2 || gh > 14) return false;
+    cm_safe_read(mission + kOffset_HIMission_Index, &mIdx, 4);
+
+    uintptr_t posList = 0, itemsList = 0, cellsList = 0;
+    cm_safe_read(mission + kOffset_HIMission_Positions, &posList, 8);
+    cm_safe_read(mission + kOffset_HIMission_Items, &itemsList, 8);
+    cm_safe_read(mission + kOffset_HIMission_Cells, &cellsList, 8);
+
+    std::vector<XRayItemRect> items;
+    if (!cm_read_hidden_items_list(posList, items)) {
+        cm_read_hidden_items_list(itemsList, items);
+    }
+    if (items.empty()) return false;
+
+    uint8_t ended = 0;
+    cm_safe_read(modelAddr + kOffset_HIModel_IsEventEnded, &ended, 1);
+    outEnded = (ended != 0);
+
+    outBoard.valid = true;
+    outBoard.missionIdx = mIdx;
+    outBoard.gridW = gw;
+    outBoard.gridH = gh;
+    outBoard.modelAddr = modelAddr;
+    outBoard.items = std::move(items);
+    outBoard.cells.clear();
+    cm_read_hidden_cells_list(cellsList, outBoard.cells);
+    return true;
+}
+
+static XRayBoardInfo cm_find_xray_board_safe(uintptr_t cachedModelAddr) {
+    XRayBoardInfo best;
+    uintptr_t unityBase = cm_get_unity_base();
+    if (unityBase == 0) return best;
+
+    uintptr_t targetKlass = 0;
+    if (!cm_safe_read(unityBase + kHiddenItemsDataModelTypeInfoRVA, &targetKlass, 8) || targetKlass < 0x100000000ULL) {
+        return best;
+    }
+
+    // 1. Neu da co dia chi model cu, doc lai ngay trong 0.01ms (khong quet lai RAM)
+    if (cachedModelAddr != 0) {
+        bool ended = false;
+        XRayBoardInfo quick;
+        if (cm_read_xray_from_model(cachedModelAddr, targetKlass, quick, ended) && !ended) {
+            return quick;
+        }
+    }
+
+    // 2. Quet vung nho RW an toan bang vm_region_64 + vm_read_overwrite (0% nguy co crash)
+    constexpr size_t kChunkSize = 256 * 1024;
+    std::vector<uint8_t> buf(kChunkSize);
+    uintptr_t bufStart = (uintptr_t)buf.data();
+    uintptr_t bufEnd   = bufStart + buf.size();
+
+    vm_address_t addr = 0x100000000ULL;
+    size_t totalScanned = 0;
+    constexpr size_t kMaxScanBytes = 320ULL * 1024ULL * 1024ULL;
+    bool bestEnded = true;
+
+    while (totalScanned < kMaxScanBytes && addr < 0x0000700000000000ULL) {
+        vm_size_t regSize = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t infoCnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objName = MACH_PORT_NULL;
+
+        kern_return_t kr = vm_region_64(
+            mach_task_self(),
+            &addr,
+            ®Size,
+            VM_REGION_BASIC_INFO_64,
+            (vm_region_info_t)&info,
+            &infoCnt,
+            &objName
+        );
+        if (kr != KERN_SUCCESS || regSize == 0) break;
+
+        bool isRW = ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE));
+        bool isExec = ((info.protection & VM_PROT_EXECUTE) != 0);
+
+        if (isRW && !isExec && regSize <= 64ULL * 1024ULL * 1024ULL) {
+            for (vm_size_t off = 0; off < regSize && totalScanned < kMaxScanBytes; off += kChunkSize) {
+                size_t toRead = (size_t)std::min<vm_size_t>(kChunkSize, regSize - off);
+                vm_size_t got = 0;
+                kern_return_t rkr = vm_read_overwrite(
+                    mach_task_self(),
+                    addr + off,
+                    (vm_size_t)toRead,
+                    (vm_address_t)buf.data(),
+                    &got
+                );
+                if (rkr != KERN_SUCCESS || got < 16) continue;
+                totalScanned += (size_t)got;
+
+                size_t n64 = (size_t)got / 8;
+                const uint64_t *p64 = (const uint64_t *)buf.data();
+                for (size_t i = 0; i + 1 < n64; i++) {
+                    if (p64[i] == targetKlass && p64[i + 1] == 0) {
+                        uintptr_t cand = (uintptr_t)(addr + off + i * 8);
+                        if (cand >= bufStart && cand < bufEnd) continue;
+
+                        XRayBoardInfo cur;
+                        bool ended = false;
+                        if (cm_read_xray_from_model(cand, targetKlass, cur, ended)) {
+                            if (!best.valid ||
+                                (bestEnded && !ended) ||
+                                (bestEnded == ended && (cur.missionIdx > best.missionIdx ||
+                                                       (cur.missionIdx == best.missionIdx && cur.cells.size() > best.cells.size())))) {
+                                best = std::move(cur);
+                                bestEnded = ended;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (addr > UINTPTR_MAX - regSize) break;
+        addr += regSize;
+    }
+
+    return best;
 }
 
 static NSString* cm_symbol_short_name(int32_t sym, int32_t targetSym) {
@@ -114,7 +338,6 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     HotZoneResult res;
     int n = (int)history.size();
 
-    // 1. Tu dong nhan dien cap moc (THAP / TRUNG / CAO / DINH) tu nhip quay gan nhat
     int effTier = 2;
     if (n >= 3) {
         int win = std::min(n, 6);
@@ -136,7 +359,6 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     }
     res.detectedTier = effTier;
 
-    // 2. Gan trong so uu tien chu ky moi (chu ky cu moc nho khong keo tut moc cao)
     std::vector<WeightedPoint> pts;
     double histSum = 0.0;
     int maxHist = 0;
@@ -158,7 +380,6 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
         pts.push_back({(double)v, w});
     }
 
-    // 3. Tien nghiem mem theo cap moc tu nhan dien
     if (effTier == 1) {
         pts.push_back({45.0, 0.70});
         pts.push_back({62.0, 0.90});
@@ -285,7 +506,7 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     return res;
 }
 
-// ======================== GIAO DIEN NOI TREN IPAD ========================
+// ======================== GIAO DIEN NOI + X-RAY AN TOAN ========================
 @interface CMCounterHUD : NSObject
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UIButton *miniBubble;
@@ -297,7 +518,18 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
 @property (nonatomic, strong) UILabel *raLabel;
 @property (nonatomic, strong) UILabel *dryLabel;
 @property (nonatomic, strong) UILabel *lastReelLabel;
+@property (nonatomic, strong) UIButton *xrayBtn;
 @property (nonatomic, strong) UIButton *symModeBtn;
+
+// Bang X-Ray Hidden Items
+@property (nonatomic, strong) UIView *xrayPanel;
+@property (nonatomic, strong) UILabel *xrayStatusLabel;
+@property (nonatomic, strong) UIView *xrayGridView;
+@property (nonatomic, assign) BOOL xrayVisible;
+@property (nonatomic, assign) BOOL xrayFlipY;
+@property (nonatomic, assign) BOOL xraySwapOrient;
+@property (nonatomic, assign) BOOL isScanningXRay;
+@property (nonatomic, assign) uintptr_t cachedHIModelAddr;
 
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, strong) dispatch_source_t pollTimer;
@@ -312,6 +544,7 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
 
 @property (nonatomic, assign) uintptr_t lastInstance;
 @property (nonatomic, assign) uintptr_t lastResultPtr;
+@property (nonatomic, assign) uint64_t pollTickCount;
 @property (nonatomic, strong) NSString *lastReelText;
 @property (nonatomic, strong) NSMutableArray<NSString *> *csvRows;
 @end
@@ -319,6 +552,8 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
 @implementation CMCounterHUD {
     std::vector<int> _history3Sym;
     std::vector<int> _symGaps;
+    XRayBoardInfo _xrayBoard;
+    NSString *_lastXRaySig;
 }
 
 + (instancetype)shared {
@@ -334,6 +569,11 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     self = [super init];
     if (self) {
         _targetSymId = 30;
+        _xrayVisible = NO;
+        _xrayFlipY = YES;
+        _xraySwapOrient = NO;
+        _isScanningXRay = NO;
+        _cachedHIModelAddr = 0;
         _lastReelText = @"Đang chờ vào máy quay...";
         _csvRows = [NSMutableArray array];
         [self loadSavedState];
@@ -413,7 +653,8 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
 - (void)setupUI {
     if (self.panelView) return;
 
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(16, 66, 240, 236)];
+    // 1. Bang dem chinh
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(16, 66, 244, 236)];
     panel.backgroundColor = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.92];
     panel.layer.cornerRadius = 14;
     panel.layer.borderWidth = 1.5;
@@ -421,45 +662,45 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     panel.clipsToBounds = YES;
     [panel addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
 
-    [panel addSubview:[self makeBtn:@"—" frame:CGRectMake(208, 6, 26, 22)
+    [panel addSubview:[self makeBtn:@"—" frame:CGRectMake(212, 6, 26, 22)
                                  bg:[UIColor colorWithWhite:1.0 alpha:0.14]
                                  fg:UIColor.whiteColor sel:@selector(onMinimize)]];
 
-    self.badgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 196, 17)];
+    self.badgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 200, 17)];
     self.badgeLabel.font = [UIFont boldSystemFontOfSize:11];
     self.badgeLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.badgeLabel];
 
-    self.tierLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 23, 196, 14)];
+    self.tierLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 23, 200, 14)];
     self.tierLabel.font = [UIFont boldSystemFontOfSize:10];
     self.tierLabel.textAlignment = NSTextAlignmentCenter;
     self.tierLabel.textColor = [UIColor colorWithRed:0.62 green:0.86 blue:1.0 alpha:1.0];
     [panel addSubview:self.tierLabel];
 
-    self.spinLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 37, 224, 44)];
+    self.spinLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 37, 228, 44)];
     self.spinLabel.font = [UIFont monospacedDigitSystemFontOfSize:39 weight:UIFontWeightHeavy];
     self.spinLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.spinLabel];
 
-    self.hotzoneLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 82, 224, 17)];
+    self.hotzoneLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 82, 228, 17)];
     self.hotzoneLabel.font = [UIFont boldSystemFontOfSize:12];
     self.hotzoneLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.hotzoneLabel];
 
-    self.detailLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 100, 224, 15)];
+    self.detailLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 100, 228, 15)];
     self.detailLabel.font = [UIFont systemFontOfSize:10.5];
     self.detailLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.detailLabel];
 
-    self.raLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 119, 220, 15)];
+    self.raLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 119, 224, 15)];
     self.raLabel.font = [UIFont boldSystemFontOfSize:11];
     [panel addSubview:self.raLabel];
 
-    self.dryLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 136, 220, 15)];
+    self.dryLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 136, 224, 15)];
     self.dryLabel.font = [UIFont systemFontOfSize:11];
     [panel addSubview:self.dryLabel];
 
-    self.lastReelLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 153, 220, 15)];
+    self.lastReelLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 153, 224, 15)];
     self.lastReelLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightMedium];
     self.lastReelLabel.textColor = [UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:1.0];
     [panel addSubview:self.lastReelLabel];
@@ -467,25 +708,31 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     UIColor *darkBtn = [UIColor colorWithWhite:1.0 alpha:0.15];
     [panel addSubview:[self makeBtn:@"-1" frame:CGRectMake(8, 174, 34, 24) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onMinus)]];
     [panel addSubview:[self makeBtn:@"+1" frame:CGRectMake(46, 174, 34, 24) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onPlus)]];
-    [panel addSubview:[self makeBtn:@"Nổ 3 Sym" frame:CGRectMake(84, 174, 80, 24)
+    [panel addSubview:[self makeBtn:@"Nổ 3 Sym" frame:CGRectMake(84, 174, 82, 24)
                                  bg:[UIColor colorWithRed:0.95 green:0.55 blue:0.66 alpha:1.0]
                                  fg:UIColor.blackColor sel:@selector(onManual3Sym)]];
-    [panel addSubview:[self makeBtn:@"Về 0" frame:CGRectMake(168, 174, 64, 24) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onReset0)]];
+    [panel addSubview:[self makeBtn:@"Về 0" frame:CGRectMake(170, 174, 66, 24) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onReset0)]];
 
-    self.symModeBtn = [self makeBtn:@"Sym:30" frame:CGRectMake(8, 204, 66, 24)
+    self.xrayBtn = [self makeBtn:@"X-Ray" frame:CGRectMake(8, 204, 52, 24)
+                              bg:[UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.35]
+                              fg:UIColor.whiteColor sel:@selector(onToggleXRay)];
+    [panel addSubview:self.xrayBtn];
+
+    self.symModeBtn = [self makeBtn:@"Sym:30" frame:CGRectMake(64, 204, 54, 24)
                                  bg:[UIColor colorWithRed:0.54 green:0.71 blue:0.98 alpha:0.35]
                                  fg:UIColor.whiteColor sel:@selector(onCycleSymId)];
     [panel addSubview:self.symModeBtn];
 
-    [panel addSubview:[self makeBtn:@"Copy CSV" frame:CGRectMake(78, 204, 80, 24)
+    [panel addSubview:[self makeBtn:@"Copy" frame:CGRectMake(122, 204, 54, 24)
                                  bg:[UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:0.30]
                                  fg:UIColor.whiteColor sel:@selector(onCopyCSV)]];
-    [panel addSubview:[self makeBtn:@"Xóa LS" frame:CGRectMake(162, 204, 70, 24)
+    [panel addSubview:[self makeBtn:@"Xóa LS" frame:CGRectMake(180, 204, 56, 24)
                                  bg:[UIColor colorWithRed:0.95 green:0.35 blue:0.35 alpha:0.35]
                                  fg:UIColor.whiteColor sel:@selector(onClearHistory)]];
 
     self.panelView = panel;
 
+    // 2. Bong bong thu gon
     UIButton *bubble = [UIButton buttonWithType:UIButtonTypeSystem];
     bubble.frame = CGRectMake(16, 66, 54, 54);
     bubble.layer.cornerRadius = 27;
@@ -498,6 +745,43 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     bubble.hidden = YES;
     self.miniBubble = bubble;
 
+    // 3. Bang X-Ray su kien Dao O (chi quet khi bam nut)
+    UIView *xp = [[UIView alloc] initWithFrame:CGRectMake(268, 66, 214, 248)];
+    xp.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.93];
+    xp.layer.cornerRadius = 14;
+    xp.layer.borderWidth = 1.5;
+    xp.layer.borderColor = [UIColor colorWithRed:0.98 green:0.70 blue:0.25 alpha:0.70].CGColor;
+    xp.clipsToBounds = YES;
+    xp.hidden = YES;
+    [xp addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
+
+    UILabel *xTitle = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 84, 20)];
+    xTitle.text = @"X-RAY ĐÀO Ô";
+    xTitle.font = [UIFont boldSystemFontOfSize:11];
+    xTitle.textColor = [UIColor colorWithRed:1.0 green:0.80 blue:0.35 alpha:1.0];
+    [xp addSubview:xTitle];
+
+    [xp addSubview:[self makeBtn:@"Quét" frame:CGRectMake(94, 6, 36, 20)
+                              bg:[UIColor colorWithRed:0.25 green:0.65 blue:0.95 alpha:0.65]
+                              fg:UIColor.whiteColor sel:@selector(onXRayForceScan)]];
+    [xp addSubview:[self makeBtn:@"↕" frame:CGRectMake(133, 6, 23, 20) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onXRayFlip)]];
+    [xp addSubview:[self makeBtn:@"↻" frame:CGRectMake(159, 6, 23, 20) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onXRayRotate)]];
+    [xp addSubview:[self makeBtn:@"✕" frame:CGRectMake(185, 6, 23, 20) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onToggleXRay)]];
+
+    self.xrayStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 29, 198, 16)];
+    self.xrayStatusLabel.font = [UIFont systemFontOfSize:10];
+    self.xrayStatusLabel.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    self.xrayStatusLabel.textAlignment = NSTextAlignmentCenter;
+    self.xrayStatusLabel.text = @"Bấm Quét khi vào màn Đào Ô";
+    [xp addSubview:self.xrayStatusLabel];
+
+    self.xrayGridView = [[UIView alloc] initWithFrame:CGRectMake(15, 50, 184, 184)];
+    self.xrayGridView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+    self.xrayGridView.layer.cornerRadius = 8;
+    [xp addSubview:self.xrayGridView];
+
+    self.xrayPanel = xp;
+
     [self refreshUI];
 }
 
@@ -508,9 +792,11 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     if (self.panelView.superview != win) {
         [win addSubview:self.panelView];
         [win addSubview:self.miniBubble];
+        [win addSubview:self.xrayPanel];
     }
     [win bringSubviewToFront:self.panelView];
     [win bringSubviewToFront:self.miniBubble];
+    [win bringSubviewToFront:self.xrayPanel];
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)gr {
@@ -544,6 +830,60 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     self.panelView.frame = f;
     self.miniBubble.hidden = YES;
     self.panelView.hidden = NO;
+}
+
+- (void)triggerXRayScanForce:(BOOL)forceFullScan {
+    if (self.isScanningXRay) return;
+    self.isScanningXRay = YES;
+    uintptr_t cached = forceFullScan ? 0 : self.cachedHIModelAddr;
+    if (cached == 0) {
+        self.xrayStatusLabel.text = @"Đang dò bản đồ Đào Ô...";
+    }
+
+    __weak CMCounterHUD *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        XRayBoardInfo found = cm_find_xray_board_safe(cached);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CMCounterHUD *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.isScanningXRay = NO;
+            strongSelf->_xrayBoard = found;
+            if (found.valid) {
+                strongSelf.cachedHIModelAddr = found.modelAddr;
+            } else if (forceFullScan) {
+                strongSelf.cachedHIModelAddr = 0;
+            }
+            [strongSelf renderXRayGrid];
+        });
+    });
+}
+
+- (void)onToggleXRay {
+    self.xrayVisible = !self.xrayVisible;
+    self.xrayPanel.hidden = !self.xrayVisible;
+    self.xrayBtn.backgroundColor = self.xrayVisible
+        ? [UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.85]
+        : [UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.35];
+    if (self.xrayVisible) {
+        [self triggerXRayScanForce:NO];
+    }
+}
+
+- (void)onXRayForceScan {
+    _lastXRaySig = nil;
+    [self triggerXRayScanForce:YES];
+}
+
+- (void)onXRayFlip {
+    self.xrayFlipY = !self.xrayFlipY;
+    _lastXRaySig = nil;
+    [self renderXRayGrid];
+}
+
+- (void)onXRayRotate {
+    self.xraySwapOrient = !self.xraySwapOrient;
+    _lastXRaySig = nil;
+    [self renderXRayGrid];
 }
 
 - (void)onPlus {
@@ -629,6 +969,103 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
     [self refreshUI];
 }
 
+- (void)renderXRayGrid {
+    if (!self.xrayVisible || !self.xrayGridView) return;
+    if (!_xrayBoard.valid || _xrayBoard.gridW <= 0 || _xrayBoard.gridH <= 0) {
+        self.xrayStatusLabel.text = @"Chưa thấy màn Đào Ô — vào rồi bấm Quét";
+        for (UIView *sub in self.xrayGridView.subviews) [sub removeFromSuperview];
+        _lastXRaySig = nil;
+        return;
+    }
+
+    int W = _xrayBoard.gridW;
+    int H = _xrayBoard.gridH;
+    NSMutableString *sig = [NSMutableString stringWithFormat:@"%dx%d|%d|%d|", W, H, self.xrayFlipY, self.xraySwapOrient];
+    for (const auto &it : _xrayBoard.items) {
+        [sig appendFormat:@"%d,%d,%d,%d,%d,%d;", it.x, it.y, it.w, it.h, it.orientation, it.state];
+    }
+    for (const auto &c : _xrayBoard.cells) {
+        [sig appendFormat:@"%d,%d,%d;", c.x, c.y, c.state];
+    }
+    if ([sig isEqualToString:_lastXRaySig]) return;
+    _lastXRaySig = sig;
+
+    for (UIView *sub in self.xrayGridView.subviews) [sub removeFromSuperview];
+
+    std::vector<int> itemMap(W * H, 0);
+    std::vector<int> cellState(W * H, 0);
+    for (const auto &c : _xrayBoard.cells) {
+        if (c.x >= 0 && c.x < W && c.y >= 0 && c.y < H) {
+            cellState[c.y * W + c.x] = c.state;
+        }
+    }
+
+    int itemId = 1;
+    for (const auto &it : _xrayBoard.items) {
+        int sw = it.w, sh = it.h;
+        BOOL shouldSwap = (it.orientation == 1 || it.orientation == 3);
+        if (self.xraySwapOrient) shouldSwap = !shouldSwap;
+        if (shouldSwap) std::swap(sw, sh);
+
+        for (int dx = 0; dx < sw; dx++) {
+            for (int dy = 0; dy < sh; dy++) {
+                int gx = it.x + dx;
+                int gy = it.y + dy;
+                if (gx >= 0 && gx < W && gy >= 0 && gy < H) {
+                    itemMap[gy * W + gx] = itemId;
+                }
+            }
+        }
+        itemId++;
+    }
+
+    CGFloat pad = 4.0;
+    CGFloat gap = 2.5;
+    CGFloat availW = self.xrayGridView.bounds.size.width - pad * 2.0 - gap * (W - 1);
+    CGFloat availH = self.xrayGridView.bounds.size.height - pad * 2.0 - gap * (H - 1);
+    CGFloat cellSz = floor(MIN(availW / W, availH / H));
+    CGFloat startX = (self.xrayGridView.bounds.size.width - (cellSz * W + gap * (W - 1))) * 0.5;
+    CGFloat startY = (self.xrayGridView.bounds.size.height - (cellSz * H + gap * (H - 1))) * 0.5;
+
+    for (int gy = 0; gy < H; gy++) {
+        int drawRow = self.xrayFlipY ? (H - 1 - gy) : gy;
+        for (int gx = 0; gx < W; gx++) {
+            int idx = gy * W + gx;
+            int idVal = itemMap[idx];
+            int st = cellState[idx];
+
+            UILabel *tile = [[UILabel alloc] initWithFrame:CGRectMake(
+                startX + gx * (cellSz + gap),
+                startY + drawRow * (cellSz + gap),
+                cellSz, cellSz
+            )];
+            tile.textAlignment = NSTextAlignmentCenter;
+            tile.font = [UIFont boldSystemFontOfSize:MAX(8, cellSz * 0.42)];
+            tile.layer.cornerRadius = 4;
+            tile.clipsToBounds = YES;
+
+            if (idVal > 0 && st == 0) {
+                tile.backgroundColor = [UIColor colorWithRed:1.0 green:0.55 blue:0.12 alpha:0.95];
+                tile.textColor = UIColor.blackColor;
+                tile.text = [NSString stringWithFormat:@"%d", idVal];
+            } else if (idVal > 0 && st > 0) {
+                tile.backgroundColor = [UIColor colorWithRed:0.20 green:0.65 blue:0.35 alpha:0.85];
+                tile.textColor = UIColor.whiteColor;
+                tile.text = @"✓";
+            } else if (st > 0) {
+                tile.backgroundColor = [UIColor colorWithWhite:0.22 alpha:0.55];
+                tile.text = @"";
+            } else {
+                tile.backgroundColor = [UIColor colorWithWhite:0.14 alpha:0.85];
+                tile.text = @"";
+            }
+            [self.xrayGridView addSubview:tile];
+        }
+    }
+
+    self.xrayStatusLabel.text = [NSString stringWithFormat:@"Lưới %dx%d | %zu đồ ẩn (Cam = Bấm)", W, H, _xrayBoard.items.size()];
+}
+
 - (void)refreshUI {
     HotZoneResult pred = cm_predict_adaptive(_history3Sym, self.currentSpin);
 
@@ -693,6 +1130,24 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
 
 // ======================== VONG QUET BO NHO 60Hz ========================
 - (void)pollMemoryOnce {
+    self.pollTickCount++;
+
+    // Neu bang X-Ray dang mo va da khoa duoc dia chi model -> cap nhat o da dao moi 0.5 giay (0 quet RAM)
+    if (self.xrayVisible && self.cachedHIModelAddr != 0 && (self.pollTickCount % 32 == 0)) {
+        uintptr_t unityBase = cm_get_unity_base();
+        uintptr_t targetKlass = 0;
+        if (unityBase != 0 && cm_safe_read(unityBase + kHiddenItemsDataModelTypeInfoRVA, &targetKlass, 8)) {
+            XRayBoardInfo updated;
+            bool ended = false;
+            if (cm_read_xray_from_model(self.cachedHIModelAddr, targetKlass, updated, ended)) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    self->_xrayBoard = updated;
+                    [self renderXRayGrid];
+                });
+            }
+        }
+    }
+
     uintptr_t inst = cm_get_slot_manager_instance();
     if (inst == 0) return;
 
@@ -705,7 +1160,7 @@ static HotZoneResult cm_predict_adaptive(const std::vector<int> &history, int cu
         if (!self.hookedOnce) {
             self.hookedOnce = YES;
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.lastReelText = @"Đã nối bộ nhớ (ổn định)!";
+                self.lastReelText = @"Đã nối bộ nhớ + X-Ray (ổn định)!";
                 [self refreshUI];
             });
         }
