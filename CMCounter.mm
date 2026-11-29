@@ -8,7 +8,7 @@
 #include <algorithm>
 
 // ======================== LINK TU DONG DONG BO 2 CHIEU GOOGLE SHEETS ========================
-static NSString *const kDefaultWebhookURL = @"https://script.google.com/macros/s/AKfycbzQHZ4tbb_wjm6n8UjtkYvkwQkBC02drBw_XBD0BheecG-2pbYIXv_ar53WazIOqIvatg/exec";
+static NSString *const kDefaultWebhookURL = @"https://script.google.com/macros/s/AKfycbzXhEwb3J9Ed-59ZLnmg5A4v-6lQOiqyH3YPAAtx7DDOpM-zv7-Fe7qXOhDk07XG7_Bxg/exec";
 
 // ======================== DIA CHI BO NHO COIN MASTER 3.5.2800 ========================
 static constexpr uintptr_t kSlotMachineManagerTypeInfoRVA   = 112228824ULL; // 0x6B079D8
