@@ -9,7 +9,7 @@
 
 // ======================== LINK TU DONG DAY VE GOOGLE DOCS ========================
 // Dan link Web App (ket thuc bang /exec) vao giua hai dau ngoac kep ben duoi:
-static NSString *const kDefaultWebhookURL = @"DAN_LINK_WEB_APP_VAO_DAY";
+static NSString *const kDefaultWebhookURL = @"https://script.google.com/macros/s/AKfycbzQHZ4tbb_wjm6n8UjtkYvkwQkBC02drBw_XBD0BheecG-2pbYIXv_ar53WazIOqIvatg/exec";
 
 // ======================== DIA CHI BO NHO COIN MASTER 3.5.2800 ========================
 static constexpr uintptr_t kSlotMachineManagerTypeInfoRVA   = 112228824ULL; // 0x6B079D8
