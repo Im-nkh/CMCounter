@@ -3,25 +3,37 @@
 #import <Foundation/Foundation.h>
 #import <mach-o/dyld.h>
 #import <mach/mach.h>
+#import <dlfcn.h>
+#import <objc/message.h>
 #include <cmath>
 #include <cstring>
 #include <vector>
 #include <algorithm>
 #include <mutex>
 
-// ======================== LINK DONG BO & HUAN LUYEN AI GOOGLE SHEETS ========================
+// ======================== LINK DONG BO & TU UPDATE GOOGLE SHEETS ========================
 static NSString *const kDefaultWebhookURL = @"https://script.google.com/macros/s/AKfycbwBDKp3FMJfYTZG1EJh_Yc7gg_D1BoECHZ3aEZT4NIfspBm0myKszwHBqb81EdEoR0mDg/exec";
 
-// ======================== DIA CHI BO NHO COIN MASTER 3.5.2800 ========================
-static constexpr uintptr_t kSlotMachineManagerTypeInfoRVA   = 112228824ULL; // 0x6B079D8
-static constexpr uintptr_t kHiddenItemsDataModelTypeInfoRVA = 112181520ULL; // 0x6AFC110
+static constexpr int kFeatDim = 18;
+
+// ======================== DIA CHI CO THE CAP NHAT TU XA QUA TAB BRAIN ========================
+struct CMRuntimeConfig {
+    uintptr_t slotMgrTypeInfoRVA     = 112228824ULL; // 0x6B079D8
+    uintptr_t hiddenItemsTypeInfoRVA = 112181520ULL; // 0x6AFC110
+    uintptr_t offSpinning            = 0x121;
+    uintptr_t offSpinBtnState        = 0x174;
+    uintptr_t offSlotResult          = 0x188;
+    uintptr_t offResumeAutoPending   = 0x1F8;
+    bool      useRamBrake            = true;
+    int       ramHoldTicks3Sym       = 30;
+    int       ramHoldTicksAI         = 15;
+    double    tapXRatio              = 0.50;
+    double    tapYRatio              = 0.855;
+    int       stop12Cooldown         = 4;
+    int       sniperCooldown         = 10;
+};
 
 static constexpr uintptr_t kStaticOffset_Instance         = 0x10;
-static constexpr uintptr_t kOffset_Spinning               = 0x121; // bool spinning
-static constexpr uintptr_t kOffset_SpinButtonState        = 0x174; // ButtonState spinButtonState
-static constexpr uintptr_t kOffset_CurrentSlotResult      = 0x188; // SlotResult currentSlotResult
-static constexpr uintptr_t kOffset_IsResumeAutoPending    = 0x1F8; // bool m_IsResumeAutoSpinPending
-
 static constexpr uintptr_t kOffset_SlotResult_Symbols     = 0x10;
 static constexpr uintptr_t kOffset_Symbol1                = 0x10;
 static constexpr uintptr_t kOffset_Symbol2                = 0x14;
@@ -44,7 +56,219 @@ static constexpr uintptr_t kOffset_HItem_PosY             = 0x24;
 static constexpr uintptr_t kOffset_HItem_Orientation      = 0x28;
 static constexpr uintptr_t kOffset_HItem_State            = 0x2C;
 
-static constexpr int kFeatDim = 18;
+// ======================== GIAO THUC JAVASCRIPTCORE DONG (KHONG CAN SUA WORKFLOW) ========================
+@protocol CMJSValueProto <NSObject>
+- (BOOL)isUndefined;
+- (BOOL)isNull;
+- (NSDictionary *)toDictionary;
+- (id<CMJSValueProto>)callWithArguments:(NSArray *)arguments;
+@end
+
+@protocol CMJSContextProto <NSObject>
+- (id<CMJSValueProto>)evaluateScript:(NSString *)script;
+- (id<CMJSValueProto>)objectForKeyedSubscript:(id)key;
+@end
+
+// ======================== NAO BRAIN.JS MAC DINH TICH HOP SAN (TU UPDATE TU TAB BRAIN) ========================
+static const char *kEmbeddedBrainJS = R"CMJS(
+var CM_CONFIG = {
+  version: "9.0",
+  slotMgrTypeInfoRVA: 112228824,
+  hiddenItemsTypeInfoRVA: 112181520,
+  offSpinning: 289,
+  offSpinBtnState: 372,
+  offSlotResult: 392,
+  offResumeAutoPending: 504,
+  useRamBrake: true,
+  ramHoldTicks3Sym: 30,
+  ramHoldTicksAI: 15,
+  tapXRatio: 0.50,
+  tapYRatio: 0.855,
+  stop12Cooldown: 4,
+  sniperCooldown: 10
+};
+
+function cmSigmoid(z) {
+  if (z > 8) z = 8;
+  if (z < -8) z = -8;
+  return 1.0 / (1.0 + Math.exp(-z));
+}
+
+function cmTripleName(t) {
+  if (t === 1) return "3 HEO";
+  if (t === 2) return "3 BÚA";
+  if (t === 3) return "3 SPIN";
+  if (t === 4) return "3 KHIÊN";
+  return "3 HÌNH";
+}
+
+function cmTargetName(mode) {
+  if (mode === 1) return "3 HEO";
+  if (mode === 2) return "3 BÚA";
+  if (mode === 3) return "HEO/BÚA";
+  return "3 SYM";
+}
+
+function cmDotPredict(wArr, baseRate, x) {
+  if (!wArr || wArr.length < 19) return baseRate;
+  var z = wArr[18];
+  for (var i = 0; i < 18; i++) z += wArr[i] * x[i];
+  return cmSigmoid(z);
+}
+
+function cmEvaluate(st) {
+  var denom = Math.max(15.0, st.emaCycle || 85.0);
+  var r = Math.min(2.5, st.spinNo / denom);
+  var phase = 2.0 * Math.PI * (st.spinNo / denom);
+  var isAfterTriple = (st.spinsSinceTriple === 1) ? 1.0 : 0.0;
+  var isAfterSym    = (st.spinsSince12Sym === 1) ? 1.0 : 0.0;
+  var isTrashNow    = (st.trashStreak >= 3) ? 1.0 : 0.0;
+  var effAvgTrash   = Math.max(1.0, st.avgTrashBeforeShape || 2.5);
+  var trashDueRatio = Math.min(2.5, st.trashHitsSinceShape / effAvgTrash);
+
+  var x = [
+    r,
+    r * r * 0.4,
+    Math.sin(phase),
+    Math.cos(phase),
+    (st.prevCycle >= 130) ? 1.0 : ((st.prevCycle > 0 && st.prevCycle <= 45) ? -0.5 : 0.0),
+    (st.prevCycle >= 130 && st.spinNo <= 45) ? 1.0 : 0.0,
+    isAfterTriple,
+    isAfterSym,
+    (st.trashStreak >= 4) ? Math.min(2.0, st.trashStreak / 5.0) : 0.0,
+    Math.min(2.0, st.twoSym15 / 2.0),
+    Math.min(2.5, st.dryStreak / Math.max(2.5, st.avgGap || 4.4)),
+    Math.min(2.0, st.triples10 / 2.0),
+    (isAfterTriple > 0.5 && st.lastHitTrigger === 1) ? 1.0 : 0.0,
+    (isTrashNow > 0.5 && st.lastHitTrigger === 1) ? 1.0 : 0.0,
+    (isAfterTriple > 0.5 && st.lastHitTrigger === 3) ? 1.0 : 0.0,
+    Math.min(2.0, st.consecTripleHits) * (isTrashNow > 0.5 ? 1.0 : -0.5),
+    trashDueRatio,
+    (isAfterTriple > 0.5 && trashDueRatio >= 0.85) ? 1.0 : 0.0
+  ];
+
+  var base3 = Math.max(0.012, st.ai3Base || 0.025);
+  var base12 = Math.max(0.12, st.ai12Base || 0.22);
+  var p3 = cmDotPredict(st.ai3W, base3, x);
+  var p12 = cmDotPredict(st.ai12W, base12, x);
+  var lift3 = p3 / base3;
+  var lift12 = p12 / base12;
+
+  if ((st.ai3Steps || 0) < 60) {
+    var fb = 1.0;
+    if (st.targetMode === 0) {
+      if (st.prevCycle >= 130 && st.spinNo >= 8 && st.spinNo <= 42) fb = 1.85;
+      else if (st.spinNo >= 72 && st.spinNo <= 112) fb = 1.65;
+    } else {
+      if (st.spinNo >= Math.floor(denom * 0.75)) fb = 1.65;
+    }
+    if (st.spinsSinceTriple === 1) fb += 0.35;
+    if (st.twoSym15 >= 2) fb += 0.35;
+    var blend = (st.ai3Steps || 0) / 60.0;
+    lift3 = blend * lift3 + (1.0 - blend) * fb;
+    p3 = Math.min(0.85, base3 * lift3);
+  }
+
+  var hasFlipStats = (st.trashRunCount >= 2);
+  var isJustAfterTriple = (st.spinsSinceTriple === 1);
+  var justRolledSym = (st.spinsSince12Sym === 1);
+  var trashCountEnough = (hasFlipStats && (st.trashHitsSinceShape >= effAvgTrash * 0.85));
+  var shapeDueNow = (trashCountEnough && isJustAfterTriple);
+  var tName = cmTargetName(st.targetMode || 0);
+
+  var p12_1 = Math.min(0.82, Math.max(0.04, p12));
+  var p12_2 = Math.min(0.90, 1.0 - (1.0 - p12_1) * (1.0 - Math.max(base12, p12_1 * 0.92)));
+  var preDry = (st.dryStreak >= Math.max(3, Math.floor(Math.max(2.5, st.avgGap || 4.4))));
+
+  var stop12 = (st.targetMode === 0) && (!justRolledSym) && (
+    (isJustAfterTriple && st.dryStreak >= 2 && p12_1 >= 0.26 && lift12 >= 1.25) ||
+    (preDry && p12_1 >= 0.30 && lift12 >= 1.32) ||
+    (lift12 >= 1.55 && p12_1 >= 0.34) ||
+    (p12_1 >= 0.44)
+  );
+  var warn12 = (st.targetMode === 0) && (!stop12) && (!justRolledSym) && (
+    p12_2 >= 0.48 || lift12 >= 1.25 || (isJustAfterTriple && p12_1 >= 0.24)
+  );
+
+  var src12 = isJustAfterTriple ? ("SAU " + cmTripleName(st.lastTripleKind)) : ("TỊT " + st.dryStreak + "V");
+  var cmd12Text = "";
+  if (st.targetMode !== 0) {
+    cmd12Text = "Đang săn " + tName + " • Nhá đôi (15v): " + st.twoSym15 + " lần";
+  } else if (st.sniperState === 3 || stop12) {
+    cmd12Text = "🛑 " + src12 + " → CHỐT LẺ/ĐÔI PHÁT TỚI (" + Math.round(p12_1 * 100) + "%)";
+  } else if (warn12) {
+    cmd12Text = "⚡ " + src12 + " → 1–2V DỄ RA LẺ/ĐÔI (" + Math.round(p12_2 * 100) + "%)";
+  } else {
+    cmd12Text = "Lẻ/Đôi 1v: " + Math.round(p12_1 * 100) + "% | 1–2v: " + Math.round(p12_2 * 100) + "% (Giữ Auto)";
+  }
+
+  var inGoodZone = (st.prevCycle >= 130 && st.spinNo >= 6 && st.spinNo <= 45) || (st.spinNo >= Math.floor(denom * 0.60));
+  var triggerSniper = (lift3 >= 2.15 && p3 >= 0.055) ||
+                      (shapeDueNow && inGoodZone && lift3 >= 1.50) ||
+                      (st.twoSym15 >= 3 && inGoodZone && lift3 >= 1.60);
+
+  var status = 0;
+  var cmd3Text = "🟢 AUTO x1 — AI ĐANG DÒ " + tName;
+
+  if (st.sniperState === 1) {
+    status = 2;
+    if (st.sniperShotNo === 1) {
+      cmd3Text = shapeDueNow
+        ? ("🛑 ĐÃ DỪNG! VỪA RA " + cmTripleName(st.lastTripleKind) + " — BẮN " + tName + " 1/2!")
+        : ("🛑 ĐÃ DỪNG! AI CHỐT " + tName + " — BẮN 1/2!");
+    } else {
+      cmd3Text = "🔥 PHÁT CUỐI 2/2 (" + tName + ") — XỊT HẠ x1 AUTO!";
+    }
+  } else if (st.sniperState === 3) {
+    status = 4;
+    cmd3Text = "🛑 ĐÃ DỪNG! CHỐT LẺ/ĐÔI PHÁT TỚI (" + Math.round(p12_1 * 100) + "%)!";
+  } else if (st.sniperState === 2) {
+    status = 3;
+    cmd3Text = "⬇️ XONG 1–2 PHÁT — HẠ x1 BẬT AUTO (" + Math.max(1, st.cooldownLeft) + "v)";
+  } else if (triggerSniper) {
+    status = 2;
+    cmd3Text = "🛑 KÈO " + tName + " — PHANH NGAY LẬP TỨC!";
+  } else if (stop12) {
+    status = 4;
+    cmd3Text = "🛑 KÈO LẺ/ĐÔI — PHANH NÂNG CƯỢC!";
+  } else if (trashCountEnough && inGoodZone) {
+    status = 1;
+    cmd3Text = "⚠️ ĐÃ ĐỦ CHU KỲ RÁC — CHỜ RA 3 HÌNH!";
+  } else if (lift3 >= 1.45) {
+    status = 1;
+    cmd3Text = "⚠️ SÓNG " + tName + " ẤM — GIỮ AUTO x1 CHỜ CHỐT!";
+  }
+
+  var avgStr = hasFlipStats ? effAvgTrash.toFixed(1) : "đang học";
+  var prevLbl = (st.lastHitTrigger === 1) ? "Sau 3 Hình" : ((st.lastHitTrigger === 3) ? "Sau Rác" : "--");
+  var cycleRuleText = "";
+  if (shapeDueNow) {
+    cycleRuleText = "🔥 Vừa ra " + cmTripleName(st.lastTripleKind) + " — Dễ nổ " + tName + " phát sau!";
+  } else if (isJustAfterTriple) {
+    cycleRuleText = "Vừa ra " + cmTripleName(st.lastTripleKind) + " | Sau Rác: " + st.trashHitsSinceShape + " (TB: " + avgStr + ")";
+  } else if (trashCountEnough) {
+    cycleRuleText = "Đã " + st.trashHitsSinceShape + " lần sau Rác (TB " + avgStr + ") → Chờ 3 Hình!";
+  } else {
+    cycleRuleText = "Sau Rác: " + st.trashHitsSinceShape + " (TB đảo: " + avgStr + ") | Trước: " + prevLbl;
+  }
+
+  var statText = tName + "(1–2v): " + (p3 * 100).toFixed(1) + "% (x" + lift3.toFixed(1) + ") | Lẻ/Đôi: " + Math.round(p12_1 * 100) + "%";
+
+  return {
+    status: status,
+    triggerSniper: triggerSniper,
+    stop12_1shot: stop12,
+    warn12_12shot: warn12,
+    p3_2shot: p3,
+    lift3: lift3,
+    p12_1shot: p12_1,
+    cmd3Text: cmd3Text,
+    cycleRuleText: cycleRuleText,
+    cmd12Text: cmd12Text,
+    statText: statText
+  };
+}
+)CMJS";
 
 // ======================== HE THONG CHAM AO DU PHONG ========================
 @interface CMFakeTouch : NSObject
@@ -99,7 +323,9 @@ static constexpr int kFeatDim = 18;
 - (NSArray *)predictedTouchesForTouch:(UITouch *)touch { return @[]; }
 @end
 
-// ======================== DOC / GHI BO NHO AN TOAN (KHONG CRASH) ========================
+// ======================== DOC / GHI BO NHO AN TOAN ========================
+static ptrdiff_t gStaticFieldsOff = -1;
+
 static bool cm_safe_read(uintptr_t addr, void *out, size_t size) {
     if (addr < 0x100000000ULL || addr > 0x00007FFFFFFFFFFFULL) return false;
     vm_size_t outSize = 0;
@@ -141,40 +367,28 @@ static uintptr_t cm_get_unity_base() {
     return 0;
 }
 
-static NSString* cm_get_account_tag() {
-    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-    if (!bid || bid.length == 0) return @"Acc";
-    if ([bid hasPrefix:@"com.moonactive."]) {
-        return [bid substringFromIndex:15];
-    }
-    return bid;
-}
-
-static uintptr_t cm_get_slot_manager_instance() {
-    static ptrdiff_t cachedStaticFieldsOff = -1;
+static uintptr_t cm_get_slot_manager_instance(uintptr_t typeInfoRVA) {
     uintptr_t unityBase = cm_get_unity_base();
     if (unityBase == 0) return 0;
 
     uintptr_t klass = 0;
-    if (!cm_safe_read(unityBase + kSlotMachineManagerTypeInfoRVA, &klass, sizeof(klass)) || klass == 0) {
+    if (!cm_safe_read(unityBase + typeInfoRVA, &klass, sizeof(klass)) || klass == 0) {
         return 0;
     }
 
-    if (cachedStaticFieldsOff < 0) {
+    if (gStaticFieldsOff < 0) {
         for (ptrdiff_t off = 0x58; off <= 0xB8; off += 8) {
             uintptr_t val = 0;
             if (cm_safe_read(klass + off, &val, sizeof(val)) && val == klass) {
-                cachedStaticFieldsOff = off + 0x40;
+                gStaticFieldsOff = off + 0x40;
                 break;
             }
         }
-        if (cachedStaticFieldsOff < 0) {
-            cachedStaticFieldsOff = 0xB8;
-        }
+        if (gStaticFieldsOff < 0) gStaticFieldsOff = 0xB8;
     }
 
     uintptr_t staticFields = 0;
-    if (!cm_safe_read(klass + cachedStaticFieldsOff, &staticFields, sizeof(staticFields)) || staticFields == 0) {
+    if (!cm_safe_read(klass + gStaticFieldsOff, &staticFields, sizeof(staticFields)) || staticFields == 0) {
         return 0;
     }
 
@@ -183,6 +397,64 @@ static uintptr_t cm_get_slot_manager_instance() {
         return 0;
     }
     return inst;
+}
+
+// ======================== TU DONG NHAN DIEN ACC FB / USERID ========================
+static NSString* cm_detect_fb_or_userid() {
+    // 1. Doc truc tiep FBSDKAccessToken.currentAccessToken.userID
+    Class tokCls = NSClassFromString(@"FBSDKAccessToken");
+    SEL curTokSel = @selector(currentAccessToken);
+    SEL uidSel = @selector(userID);
+    if (tokCls && [tokCls respondsToSelector:curTokSel]) {
+        id tok = ((id (*)(id, SEL))objc_msgSend)(tokCls, curTokSel);
+        if (tok && [tok respondsToSelector:uidSel]) {
+            NSString *uid = ((NSString *(*)(id, SEL))objc_msgSend)(tok, uidSel);
+            if ([uid isKindOfClass:[NSString class]] && uid.length >= 4) {
+                return [NSString stringWithFormat:@"fb_%@", uid];
+            }
+        }
+    }
+
+    // 2. Doc FBSDKProfile.currentProfile.userID (ho tro Limited Login)
+    Class profCls = NSClassFromString(@"FBSDKProfile");
+    SEL curProfSel = @selector(currentProfile);
+    if (profCls && [profCls respondsToSelector:curProfSel]) {
+        id prof = ((id (*)(id, SEL))objc_msgSend)(profCls, curProfSel);
+        if (prof && [prof respondsToSelector:uidSel]) {
+            NSString *uid = ((NSString *(*)(id, SEL))objc_msgSend)(prof, uidSel);
+            if ([uid isKindOfClass:[NSString class]] && uid.length >= 4) {
+                return [NSString stringWithFormat:@"fb_%@", uid];
+            }
+        }
+    }
+
+    // 3. Doc UserID cua Coin Master trong NSUserDefaults (PlayerPrefs / PrefsWrapper)
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *direct = [ud stringForKey:@"UserID"];
+    if (direct.length >= 5 && ![direct isEqualToString:@"0"]) {
+        return [NSString stringWithFormat:@"uid_%@", direct];
+    }
+    NSDictionary *allPrefs = [ud dictionaryRepresentation];
+    for (NSString *k in allPrefs) {
+        if ([k hasPrefix:@"cm9_"] || [k hasPrefix:@"cm_"]) continue;
+        NSString *lk = k.lowercaseString;
+        if (([lk hasSuffix:@"userid"] || [lk isEqualToString:@"user_id"]) &&
+            [lk rangeOfString:@"prev"].location == NSNotFound &&
+            [lk rangeOfString:@"friend"].location == NSNotFound &&
+            [lk rangeOfString:@"invit"].location == NSNotFound) {
+            id val = allPrefs[k];
+            if ([val isKindOfClass:[NSString class]]) {
+                NSString *sv = [(NSString *)val stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (sv.length >= 5 && ![sv isEqualToString:@"0"]) {
+                    return [NSString stringWithFormat:@"uid_%@", sv];
+                }
+            }
+        }
+    }
+
+    // 4. Du phong theo Bundle ID
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    return (bid.length > 0) ? bid : @"guest";
 }
 
 // ======================== X-RAY DAO O ========================
@@ -295,13 +567,13 @@ static bool cm_read_xray_from_model(uintptr_t modelAddr, uintptr_t expectedKlass
     return true;
 }
 
-static XRayBoardInfo cm_find_xray_board_safe(uintptr_t cachedModelAddr) {
+static XRayBoardInfo cm_find_xray_board_safe(uintptr_t cachedModelAddr, uintptr_t hiTypeInfoRVA) {
     XRayBoardInfo best;
     uintptr_t unityBase = cm_get_unity_base();
     if (unityBase == 0) return best;
 
     uintptr_t targetKlass = 0;
-    if (!cm_safe_read(unityBase + kHiddenItemsDataModelTypeInfoRVA, &targetKlass, 8) || targetKlass < 0x100000000ULL) {
+    if (!cm_safe_read(unityBase + hiTypeInfoRVA, &targetKlass, 8) || targetKlass < 0x100000000ULL) {
         return best;
     }
 
@@ -330,13 +602,8 @@ static XRayBoardInfo cm_find_xray_board_safe(uintptr_t cachedModelAddr) {
         mach_port_t portObj = MACH_PORT_NULL;
 
         kern_return_t kr = vm_region_64(
-            mach_task_self(),
-            &scanAddr,
-            &areaBytes,
-            VM_REGION_BASIC_INFO_64,
-            (vm_region_info_t)&areaInfo,
-            &infoCount,
-            &portObj
+            mach_task_self(), &scanAddr, &areaBytes,
+            VM_REGION_BASIC_INFO_64, (vm_region_info_t)&areaInfo, &infoCount, &portObj
         );
         if (kr != KERN_SUCCESS || areaBytes == 0) break;
 
@@ -348,11 +615,7 @@ static XRayBoardInfo cm_find_xray_board_safe(uintptr_t cachedModelAddr) {
                 size_t toRead = (size_t)std::min<vm_size_t>(kChunkSize, areaBytes - off);
                 vm_size_t gotBytes = 0;
                 kern_return_t rkr = vm_read_overwrite(
-                    mach_task_self(),
-                    scanAddr + off,
-                    (vm_size_t)toRead,
-                    (vm_address_t)buf.data(),
-                    &gotBytes
+                    mach_task_self(), scanAddr + off, (vm_size_t)toRead, (vm_address_t)buf.data(), &gotBytes
                 );
                 if (rkr != KERN_SUCCESS || gotBytes < 16) continue;
                 totalScanned += (size_t)gotBytes;
@@ -388,7 +651,7 @@ static XRayBoardInfo cm_find_xray_board_safe(uintptr_t cachedModelAddr) {
 }
 
 static NSString* cm_symbol_short_name(int32_t sym, int32_t targetSym) {
-    if (sym == targetSym) return @"SYM";
+    if (sym == targetSym && sym >= 20) return @"SYM";
     switch (sym) {
         case 1:  return @"Xu";
         case 2:  return @"Tui";
@@ -404,17 +667,7 @@ static NSString* cm_symbol_short_name(int32_t sym, int32_t targetSym) {
     }
 }
 
-static NSString* cm_triple_upper(int t) {
-    switch (t) {
-        case 1: return @"3 HEO";
-        case 2: return @"3 BÚA";
-        case 3: return @"3 SPIN";
-        case 4: return @"3 KHIÊN";
-        default: return @"3 HÌNH";
-    }
-}
-
-// ======================== ONLINE ADAPTIVE AI V8.4 (500Hz RAM-BRAKE + NUT DUNG SAU 3 SYM RIENG) ========================
+// ======================== ONLINE AI ENGINE (HOC TRUC TIEP) ========================
 struct OnlineAIModel {
     double w[kFeatDim + 1];
     double baseRate;
@@ -422,9 +675,7 @@ struct OnlineAIModel {
     double errEma;
     double baseErrEma;
 
-    OnlineAIModel(double initBase = 0.025) {
-        reset(initBase);
-    }
+    OnlineAIModel(double initBase = 0.025) { reset(initBase); }
 
     void reset(double initBase) {
         for (int i = 0; i <= kFeatDim; i++) w[i] = 0.0;
@@ -445,59 +696,10 @@ struct PendingSample {
     int age;
 };
 
-struct AIFeatureInput {
-    int spinNo;
-    double emaCycle;
-    int prevCycle;
-    int spinsSinceTriple;
-    int lastTripleKind;
-    int spinsSince12Sym;
-    int trashStreak;
-    int twoSym15;
-    int dryStreak;
-    double avgGap;
-    int triples10;
-    int lastHitTrigger;
-    int consecTripleHits;
-    int trashHitsSinceShape;
-    double avgTrashBeforeShape;
-    int trashRunCount;
-};
-
 static double cm_sigmoid(double z) {
     if (z > 8.0) z = 8.0;
     if (z < -8.0) z = -8.0;
     return 1.0 / (1.0 + std::exp(-z));
-}
-
-static void cm_build_features_v83(const AIFeatureInput &in, double out[kFeatDim]) {
-    double denom = std::max(20.0, in.emaCycle);
-    double r = std::min(2.5, (double)in.spinNo / denom);
-    double phase = 2.0 * M_PI * ((double)in.spinNo / denom);
-    double isAfterTriple = (in.spinsSinceTriple == 1) ? 1.0 : 0.0;
-    double isAfterSym    = (in.spinsSince12Sym == 1) ? 1.0 : 0.0;
-    double isTrashNow    = (in.trashStreak >= 3) ? 1.0 : 0.0;
-    double effAvgTrash   = std::max(1.0, in.avgTrashBeforeShape);
-    double trashDueRatio = std::min(2.5, (double)in.trashHitsSinceShape / effAvgTrash);
-
-    out[0]  = r;
-    out[1]  = r * r * 0.4;
-    out[2]  = std::sin(phase);
-    out[3]  = std::cos(phase);
-    out[4]  = (in.prevCycle >= 130) ? 1.0 : ((in.prevCycle > 0 && in.prevCycle <= 45) ? -0.5 : 0.0);
-    out[5]  = (in.prevCycle >= 130 && in.spinNo <= 45) ? 1.0 : 0.0;
-    out[6]  = isAfterTriple;
-    out[7]  = isAfterSym;
-    out[8]  = (in.trashStreak >= 4) ? std::min(2.0, (double)in.trashStreak / 5.0) : 0.0;
-    out[9]  = std::min(2.0, (double)in.twoSym15 / 2.0);
-    out[10] = std::min(2.5, (double)in.dryStreak / std::max(2.5, in.avgGap));
-    out[11] = std::min(2.0, (double)in.triples10 / 2.0);
-    out[12] = (isAfterTriple > 0.5 && in.lastHitTrigger == 1) ? 1.0 : 0.0;
-    out[13] = (isTrashNow > 0.5 && in.lastHitTrigger == 1) ? 1.0 : 0.0;
-    out[14] = (isAfterTriple > 0.5 && in.lastHitTrigger == 3) ? 1.0 : 0.0;
-    out[15] = std::min(2.0, (double)in.consecTripleHits) * (isTrashNow > 0.5 ? 1.0 : -0.5);
-    out[16] = trashDueRatio;
-    out[17] = (isAfterTriple > 0.5 && trashDueRatio >= 0.85) ? 1.0 : 0.0;
 }
 
 static double cm_ai_predict(const OnlineAIModel &m, const double x[kFeatDim]) {
@@ -511,10 +713,8 @@ static void cm_ai_online_update(OnlineAIModel &m, const double x[kFeatDim], doub
     double err = y - p;
     double sqErr = err * err;
 
-    if (m.trainSteps == 0) {
-        m.errEma = sqErr;
-        m.baseErrEma = sqErr;
-    } else {
+    if (m.trainSteps == 0) { m.errEma = sqErr; m.baseErrEma = sqErr; }
+    else {
         m.errEma = 0.94 * m.errEma + 0.06 * sqErr;
         m.baseErrEma = 0.992 * m.baseErrEma + 0.008 * sqErr;
     }
@@ -536,157 +736,7 @@ static void cm_ai_online_update(OnlineAIModel &m, const double x[kFeatDim], doub
     m.trainSteps += 1;
 }
 
-struct V83Decision {
-    int status;            // 0=Xanh, 1=Vang, 2=Do (DUNG AUTO 3-SYM), 3=Tim (Nghi), 4=Cam (DUNG AUTO LE/DOI)
-    bool triggerSniper;
-    bool stop12_1shot;
-    bool shapeDueNow;
-    bool warn12_12shot;
-    bool drifting;
-    double p3_2shot;
-    double lift3;
-    double p12_1shot;
-    double p12_2shot;
-    double lift12;
-    NSString *cmd3Text;
-    NSString *cycleRuleText;
-    NSString *cmd12Text;
-    NSString *statText;
-};
-
-static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
-                                   const OnlineAIModel &ai12,
-                                   const AIFeatureInput &fin,
-                                   int sniperState,
-                                   int sniperShotNo,
-                                   int cooldownLeft) {
-    V83Decision res;
-    double x[kFeatDim];
-    cm_build_features_v83(fin, x);
-
-    double p3  = cm_ai_predict(ai3, x);
-    double p12 = cm_ai_predict(ai12, x);
-    double lift3  = p3 / std::max(0.012, ai3.baseRate);
-    double lift12 = p12 / std::max(0.12, ai12.baseRate);
-
-    if (ai3.trainSteps < 60) {
-        double fb = 1.0;
-        if (fin.prevCycle >= 130 && fin.spinNo >= 8 && fin.spinNo <= 42) fb = 1.85;
-        else if (fin.spinNo >= 72 && fin.spinNo <= 112) fb = 1.65;
-        if (fin.spinsSinceTriple == 1) fb += 0.35;
-        if (fin.twoSym15 >= 2) fb += 0.35;
-        double blend = ai3.trainSteps / 60.0;
-        lift3 = blend * lift3 + (1.0 - blend) * fb;
-        p3 = std::min(0.85, ai3.baseRate * lift3);
-    }
-
-    double effAvgTrash = std::max(1.0, fin.avgTrashBeforeShape);
-    bool hasFlipStats  = (fin.trashRunCount >= 2);
-    bool isJustAfterTriple = (fin.spinsSinceTriple == 1);
-    bool justRolledSym     = (fin.spinsSince12Sym == 1);
-    bool trashCountEnough  = (hasFlipStats && ((double)fin.trashHitsSinceShape >= effAvgTrash * 0.85));
-
-    res.shapeDueNow = (trashCountEnough && isJustAfterTriple);
-
-    double p12_1 = std::min(0.82, std::max(0.04, p12));
-    double p12_2 = std::min(0.90, 1.0 - (1.0 - p12_1) * (1.0 - std::max(ai12.baseRate, p12_1 * 0.92)));
-    res.p12_1shot = p12_1;
-    res.p12_2shot = p12_2;
-    res.lift12 = lift12;
-
-    double effAvgGap = std::max(2.5, fin.avgGap);
-    int preDryTarget = std::max(3, (int)std::floor(effAvgGap));
-    bool preDry = (fin.dryStreak >= preDryTarget);
-
-    bool stop12 = (!justRolledSym) && (
-                   (isJustAfterTriple && fin.dryStreak >= 2 && p12_1 >= 0.26 && lift12 >= 1.25)
-                || (preDry && p12_1 >= 0.30 && lift12 >= 1.32)
-                || (lift12 >= 1.55 && p12_1 >= 0.34)
-                || (p12_1 >= 0.44)
-    );
-    res.stop12_1shot = stop12;
-    res.warn12_12shot = (!stop12) && (!justRolledSym) && (p12_2 >= 0.48 || lift12 >= 1.25 || (isJustAfterTriple && p12_1 >= 0.24));
-
-    NSString *src12 = isJustAfterTriple
-        ? [NSString stringWithFormat:@"SAU %@", cm_triple_upper(fin.lastTripleKind)]
-        : [NSString stringWithFormat:@"TỊT %dV", fin.dryStreak];
-
-    if (sniperState == 3 || stop12) {
-        res.cmd12Text = [NSString stringWithFormat:@"🛑 %@ → CHỐT LẺ/ĐÔI PHÁT TỚI (%.0f%%)",
-                         src12, p12_1 * 100.0];
-    } else if (res.warn12_12shot) {
-        res.cmd12Text = [NSString stringWithFormat:@"⚡ %@ → 1–2V DỄ RA LẺ/ĐÔI (%.0f%%) • Tự dừng",
-                         src12, p12_2 * 100.0];
-    } else {
-        res.cmd12Text = [NSString stringWithFormat:@"Lẻ/Đôi 1v: %.0f%% | 1–2v: %.0f%% (Giữ Auto)",
-                         p12_1 * 100.0, p12_2 * 100.0];
-    }
-
-    res.p3_2shot = p3;
-    res.lift3 = lift3;
-    res.drifting = ai3.isDrifting();
-
-    bool inGoodZone = (fin.prevCycle >= 130 && fin.spinNo >= 6 && fin.spinNo <= 45)
-                   || (fin.spinNo >= (int)(fin.emaCycle * 0.60));
-    bool triggerSniper = (lift3 >= 2.15 && p3 >= 0.055)
-                      || (res.shapeDueNow && inGoodZone && lift3 >= 1.50)
-                      || (fin.twoSym15 >= 3 && inGoodZone && lift3 >= 1.60);
-    res.triggerSniper = triggerSniper;
-
-    if (sniperState == 1) {
-        res.status = 2;
-        if (sniperShotNo == 1) {
-            res.cmd3Text = res.shapeDueNow
-                ? [NSString stringWithFormat:@"🛑 ĐÃ DỪNG! VỪA RA %@ — BẮN 3 SYM 1/2!", cm_triple_upper(fin.lastTripleKind)]
-                : @"🛑 ĐÃ DỪNG! AI CHỐT 3 SYM — BẮN 1/2!";
-        } else {
-            res.cmd3Text = @"🔥 PHÁT CUỐI 2/2 (3 SYM) — XỊT HẠ x1 AUTO!";
-        }
-    } else if (sniperState == 3) {
-        res.status = 4;
-        res.cmd3Text = [NSString stringWithFormat:@"🛑 ĐÃ DỪNG! CHỐT LẺ/ĐÔI PHÁT TỚI (%.0f%%)!", p12_1 * 100.0];
-    } else if (sniperState == 2) {
-        res.status = 3;
-        res.cmd3Text = [NSString stringWithFormat:@"⬇️ XONG 1–2 PHÁT — HẠ x1 BẬT AUTO (%dv)", std::max(1, cooldownLeft)];
-    } else if (triggerSniper) {
-        res.status = 2;
-        res.cmd3Text = @"🛑 KÈO 3 SYM — PHANH RAM NGAY LẬP TỨC!";
-    } else if (stop12) {
-        res.status = 4;
-        res.cmd3Text = @"🛑 KÈO LẺ/ĐÔI — PHANH RAM NÂNG CƯỢC!";
-    } else if (trashCountEnough && inGoodZone) {
-        res.status = 1;
-        res.cmd3Text = @"⚠️ ĐÃ ĐỦ CHU KỲ RÁC — CHỜ RA 3 HÌNH!";
-    } else if (lift3 >= 1.45) {
-        res.status = 1;
-        res.cmd3Text = @"⚠️ SÓNG 3 SYM ẤM — GIỮ AUTO x1 CHỜ CHỐT!";
-    } else {
-        res.status = 0;
-        res.cmd3Text = @"🟢 AUTO x1 — AI ĐANG DÒ 3 SYM & LẺ/ĐÔI";
-    }
-
-    NSString *avgStr = hasFlipStats ? [NSString stringWithFormat:@"%.1f", effAvgTrash] : @"đang học";
-    if (res.shapeDueNow) {
-        res.cycleRuleText = [NSString stringWithFormat:@"🔥 Vừa ra %@ — Dễ nổ 3 Sym ngay phát sau!",
-                             cm_triple_upper(fin.lastTripleKind)];
-    } else if (isJustAfterTriple) {
-        res.cycleRuleText = [NSString stringWithFormat:@"Vừa ra %@ | Nổ sau Rác: %d lần (TB đảo: %@)",
-                             cm_triple_upper(fin.lastTripleKind), fin.trashHitsSinceShape, avgStr];
-    } else if (trashCountEnough) {
-        res.cycleRuleText = [NSString stringWithFormat:@"Đã %d lần sau Rác (TB %@) → Chờ ra 3 Hình!",
-                             fin.trashHitsSinceShape, avgStr];
-    } else {
-        res.cycleRuleText = [NSString stringWithFormat:@"Nổ sau Rác: %d lần (TB đảo: %@) | Trước: %@",
-                             fin.trashHitsSinceShape, avgStr,
-                             fin.lastHitTrigger == 1 ? @"Sau 3 Hình" : (fin.lastHitTrigger == 3 ? @"Sau Rác" : @"--")];
-    }
-
-    res.statText = [NSString stringWithFormat:@"3S(1–2v): %.1f%% (x%.1f) | Lẻ/Đôi(1v): %.0f%% (x%.1f)",
-                    p3 * 100.0, lift3, p12_1 * 100.0, lift12];
-    return res;
-}
-
-// ======================== GIAO DIEN NOI V8.4 + NUT DUNG SAU 3 SYM RIENG ========================
+// ======================== GIAO DIEN V9.0 SIEU TOI GIAN + OTA BRAIN ========================
 @interface CMCounterHUD : NSObject
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UIButton *miniBubble;
@@ -701,29 +751,10 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
 @property (nonatomic, strong) UILabel *lastReelLabel;
 
 @property (nonatomic, strong) UIButton *autoStopBtn;
-@property (nonatomic, strong) UIButton *brakeModeBtn;
-@property (nonatomic, strong) UIButton *aimBtn;
-@property (nonatomic, strong) UIButton *testTapBtn;
 @property (nonatomic, strong) UIButton *stopOn3SymBtn;
+@property (nonatomic, strong) UIButton *targetModeBtn;
 @property (nonatomic, strong) UIButton *xrayBtn;
-@property (nonatomic, strong) UIButton *symModeBtn;
-@property (nonatomic, strong) UIButton *syncBtn;
-
-@property (nonatomic, strong) UIView *targetDot;
-@property (nonatomic, assign) int autoStopMode;      // 0 = OFF, 1 = 3S ONLY, 2 = ALL
-@property (nonatomic, assign) BOOL stopAfter3SymHit; // Nut ON/OFF rieng: No 3 Sym xong tu dung
-@property (nonatomic, assign) BOOL useRamBrake;      // YES = Phanh RAM 2ms (x100), NO = Cham ao
-@property (nonatomic, assign) BOOL aimEditMode;
-@property (nonatomic, assign) CGFloat targetX;
-@property (nonatomic, assign) CGFloat targetY;
-@property (nonatomic, assign) BOOL targetSavedOnce;
-@property (nonatomic, assign) BOOL autoStoppedThisBurst;
-@property (nonatomic, assign) int ramBrakeHoldTicks;
-
-// Doc/ghi trang thai nut Spin trong RAM
-@property (nonatomic, assign) int32_t idleSpinBtnState;
-@property (nonatomic, assign) BOOL hasIdleBtnState;
-@property (nonatomic, assign) int32_t liveBtnState;
+@property (nonatomic, strong) UIButton *updateBtn;
 
 @property (nonatomic, strong) UIView *xrayPanel;
 @property (nonatomic, strong) UILabel *xrayStatusLabel;
@@ -734,21 +765,36 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
 @property (nonatomic, assign) BOOL isScanningXRay;
 @property (nonatomic, assign) uintptr_t cachedHIModelAddr;
 
+// OTA JavaScriptCore Brain
+@property (nonatomic, strong) id<CMJSContextProto> jsCtx;
+@property (nonatomic, strong) id<CMJSValueProto> jsEvalFn;
+@property (nonatomic, strong) NSString *brainVersion;
+@property (nonatomic, strong) NSString *cachedBrainJS;
+
+// Che do dieu khien
+@property (nonatomic, assign) int autoStopMode;      // 0=OFF, 1=3S/Target, 2=ALL
+@property (nonatomic, assign) BOOL stopAfterTarget;  // Nut rieng: No muc tieu -> Tu dung
+@property (nonatomic, assign) int targetMode;        // 0=Sym(auto>=20), 1=Heo(4), 2=Bua(3), 3=H+B(4|3)
+@property (nonatomic, assign) int manualAccOverride; // 0=Auto(FB/UID), 1=Acc chinh, 2=Acc phu
+@property (nonatomic, assign) BOOL autoStoppedThisBurst;
+@property (nonatomic, assign) int ramBrakeHoldTicks;
+
+@property (nonatomic, assign) int32_t idleSpinBtnState;
+@property (nonatomic, assign) BOOL hasIdleBtnState;
+@property (nonatomic, assign) int32_t liveBtnState;
+
 @property (nonatomic, strong) NSTimer *attachTimer;
 @property (nonatomic, strong) dispatch_source_t pollTimer;
 @property (nonatomic, assign) BOOL minimized;
 @property (nonatomic, assign) BOOL hookedOnce;
-@property (nonatomic, assign) BOOL didInitialPull;
 
 @property (nonatomic, assign) int currentSpin;
 @property (nonatomic, assign) int raidCount;
 @property (nonatomic, assign) int attackCount;
 @property (nonatomic, assign) int tripleSpinCount;
 @property (nonatomic, assign) int tripleShieldCount;
-@property (nonatomic, assign) int sym12CountCycle;
+@property (nonatomic, assign) int partialCountCycle;
 @property (nonatomic, assign) int symAfterTripleCycle;
-@property (nonatomic, assign) int totalPostTripleOpps;
-@property (nonatomic, assign) int totalPostTripleSymHits;
 @property (nonatomic, assign) int lastSpinTripleType;
 @property (nonatomic, assign) int dryStreak;
 @property (nonatomic, assign) int trashStreak;
@@ -768,21 +814,22 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
 @property (nonatomic, assign) int stop12Cooldown;
 
 @property (nonatomic, assign) NSTimeInterval lastSpinTimestamp;
-@property (nonatomic, assign) int32_t targetSymId;
+@property (nonatomic, assign) int32_t detectedSymId;
 
 @property (nonatomic, assign) uintptr_t lastInstance;
 @property (nonatomic, assign) uintptr_t lastResultPtr;
 @property (nonatomic, assign) uint64_t pollTickCount;
-@property (nonatomic, strong) NSString *accountTag;
+@property (nonatomic, strong) NSString *accountId;
+@property (nonatomic, strong) NSString *accountDisplayName;
 @property (nonatomic, strong) NSString *webhookURL;
 @property (nonatomic, strong) NSString *lastReelText;
-@property (nonatomic, strong) NSMutableArray<NSString *> *csvRows;
 @property (nonatomic, strong) NSMutableArray<NSString *> *currentCycleLogs;
 @end
 
 @implementation CMCounterHUD {
     std::recursive_mutex _stateMutex;
-    std::vector<int> _history3Sym;
+    CMRuntimeConfig _cfg;
+    std::vector<int> _historyHits;
     std::vector<int> _symGaps;
     std::vector<int> _twoSymWindow;
     std::vector<int> _tripleWindow;
@@ -810,12 +857,12 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     if (self) {
         _ai3.reset(0.025);
         _ai12.reset(0.22);
-        _targetSymId = 30;
+        _detectedSymId = 30;
         _autoStopMode = 2;
-        _stopAfter3SymHit = YES; // Mac dinh BAT dung sau khi no 3 Sym
-        _useRamBrake = YES;
-        _aimEditMode = NO;
-        _targetSavedOnce = NO;
+        _stopAfterTarget = YES;
+        _targetMode = 0;
+        _manualAccOverride = 0;
+        _brainVersion = @"9.0";
         _autoStoppedThisBurst = NO;
         _ramBrakeHoldTicks = 0;
         _idleSpinBtnState = 0;
@@ -827,7 +874,6 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         _isScanningXRay = NO;
         _cachedHIModelAddr = 0;
         _lastSpinTripleType = 0;
-        _didInitialPull = NO;
         _spinsSinceTriple = 999;
         _lastTripleKind = 0;
         _spinsSince12Sym = 999;
@@ -844,13 +890,95 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         _stop12Cooldown = 0;
         _lastSpinTimestamp = 0;
         for (int i = 0; i < 4; i++) { _spinsInState[i] = 0; _hitsInState[i] = 0; }
-        _accountTag = cm_get_account_tag();
         _lastReelText = @"Đang chờ vào máy quay...";
-        _csvRows = [NSMutableArray array];
         _currentCycleLogs = [NSMutableArray array];
-        [self loadSavedState];
+
+        [self loadGlobalSettings];
+        _accountId = [self resolveCurrentAccountId];
+        _accountDisplayName = [self shortAccountLabel:_accountId];
+        [self loadBrainScript:(self.cachedBrainJS.length > 50 ? self.cachedBrainJS : @(kEmbeddedBrainJS))];
+        [self loadAccountState];
     }
     return self;
+}
+
+- (NSString *)targetTag {
+    if (self.targetMode == 1) return @"heo";
+    if (self.targetMode == 2) return @"bua";
+    if (self.targetMode == 3) return @"hb";
+    return @"sym";
+}
+
+- (NSString *)resolveCurrentAccountId {
+    if (self.manualAccOverride == 1) return @"manual_main";
+    if (self.manualAccOverride == 2) return @"manual_sub";
+    return cm_detect_fb_or_userid();
+}
+
+- (NSString *)shortAccountLabel:(NSString *)aid {
+    if ([aid isEqualToString:@"manual_main"]) return @"Acc chính";
+    if ([aid isEqualToString:@"manual_sub"])  return @"Acc phụ";
+    if (aid.length > 10) return [NSString stringWithFormat:@"..%@", [aid substringFromIndex:aid.length - 6]];
+    return aid ?: @"Acc";
+}
+
+- (NSString *)statePrefix {
+    return [NSString stringWithFormat:@"cm9_%@_%@_", self.accountId ?: @"guest", [self targetTag]];
+}
+
+- (BOOL)hasValidWebhook {
+    return (self.webhookURL && [self.webhookURL hasPrefix:@"https://script.google.com/macros/s/"]);
+}
+
+// ======================== NAP & CHAY BRAIN.JS QUA JAVASCRIPTCORE ========================
+- (void)loadBrainScript:(NSString *)jsCode {
+    if (!jsCode || jsCode.length < 50) return;
+    std::lock_guard<std::recursive_mutex> lk(_stateMutex);
+
+    static dispatch_once_t jscOnce;
+    dispatch_once(&jscOnce, ^{
+        dlopen("/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore", RTLD_NOW);
+    });
+    Class ctxCls = NSClassFromString(@"JSContext");
+    if (!ctxCls) return;
+
+    id<CMJSContextProto> newCtx = (id<CMJSContextProto>)[[ctxCls alloc] init];
+    if (!newCtx) return;
+
+    [newCtx evaluateScript:jsCode];
+    id<CMJSValueProto> evalFn = [newCtx objectForKeyedSubscript:@"cmEvaluate"];
+    if (!evalFn || [evalFn isUndefined] || [evalFn isNull]) return;
+
+    self.jsCtx = newCtx;
+    self.jsEvalFn = evalFn;
+
+    id<CMJSValueProto> cfgVal = [newCtx objectForKeyedSubscript:@"CM_CONFIG"];
+    if (cfgVal && ![cfgVal isUndefined] && ![cfgVal isNull]) {
+        NSDictionary *cfg = [cfgVal toDictionary];
+        if ([cfg isKindOfClass:[NSDictionary class]]) {
+            if (cfg[@"version"]) self.brainVersion = [NSString stringWithFormat:@"%@", cfg[@"version"]];
+            if ([cfg[@"slotMgrTypeInfoRVA"] unsignedLongLongValue] > 0) {
+                uintptr_t newRVA = (uintptr_t)[cfg[@"slotMgrTypeInfoRVA"] unsignedLongLongValue];
+                if (newRVA != _cfg.slotMgrTypeInfoRVA) {
+                    _cfg.slotMgrTypeInfoRVA = newRVA;
+                    gStaticFieldsOff = -1;
+                }
+            }
+            if ([cfg[@"hiddenItemsTypeInfoRVA"] unsignedLongLongValue] > 0)
+                _cfg.hiddenItemsTypeInfoRVA = (uintptr_t)[cfg[@"hiddenItemsTypeInfoRVA"] unsignedLongLongValue];
+            if (cfg[@"offSpinning"])          _cfg.offSpinning = (uintptr_t)[cfg[@"offSpinning"] unsignedLongLongValue];
+            if (cfg[@"offSpinBtnState"])      _cfg.offSpinBtnState = (uintptr_t)[cfg[@"offSpinBtnState"] unsignedLongLongValue];
+            if (cfg[@"offSlotResult"])        _cfg.offSlotResult = (uintptr_t)[cfg[@"offSlotResult"] unsignedLongLongValue];
+            if (cfg[@"offResumeAutoPending"]) _cfg.offResumeAutoPending = (uintptr_t)[cfg[@"offResumeAutoPending"] unsignedLongLongValue];
+            if (cfg[@"useRamBrake"] != nil)   _cfg.useRamBrake = [cfg[@"useRamBrake"] boolValue];
+            if ([cfg[@"ramHoldTicks3Sym"] intValue] > 0) _cfg.ramHoldTicks3Sym = [cfg[@"ramHoldTicks3Sym"] intValue];
+            if ([cfg[@"ramHoldTicksAI"] intValue] > 0)   _cfg.ramHoldTicksAI = [cfg[@"ramHoldTicksAI"] intValue];
+            if ([cfg[@"tapXRatio"] doubleValue] > 0.05)  _cfg.tapXRatio = [cfg[@"tapXRatio"] doubleValue];
+            if ([cfg[@"tapYRatio"] doubleValue] > 0.05)  _cfg.tapYRatio = [cfg[@"tapYRatio"] doubleValue];
+            if (cfg[@"stop12Cooldown"] != nil) _cfg.stop12Cooldown = MAX(0, [cfg[@"stop12Cooldown"] intValue]);
+            if ([cfg[@"sniperCooldown"] intValue] >= 1)  _cfg.sniperCooldown = [cfg[@"sniperCooldown"] intValue];
+        }
+    }
 }
 
 - (int)sumVec:(const std::vector<int> &)v last:(int)k {
@@ -868,29 +996,35 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     return s / _symGaps.size();
 }
 
-- (AIFeatureInput)currentFeatureInputForSpin:(int)spinVal {
-    AIFeatureInput fin;
-    fin.spinNo = std::max(1, spinVal);
-    fin.emaCycle = (self.emaCycle > 10.0) ? self.emaCycle : 85.0;
-    fin.prevCycle = _history3Sym.empty() ? 0 : _history3Sym.back();
-    fin.spinsSinceTriple = self.spinsSinceTriple;
-    fin.lastTripleKind = self.lastTripleKind;
-    fin.spinsSince12Sym = self.spinsSince12Sym;
-    fin.trashStreak = self.trashStreak;
-    fin.twoSym15 = [self sumVec:_twoSymWindow last:15];
-    fin.dryStreak = self.dryStreak;
-    fin.avgGap = [self currentAvgGap];
-    fin.triples10 = [self sumVec:_tripleWindow last:10];
-    fin.lastHitTrigger = self.lastHitTrigger;
-    fin.consecTripleHits = self.consecTripleHits;
-    fin.trashHitsSinceShape = self.trashHitsSinceShape;
-    fin.avgTrashBeforeShape = std::max(1.0, self.avgTrashBeforeShape);
-    fin.trashRunCount = self.trashRunCount;
-    return fin;
-}
+- (void)buildFeaturesLockedForSpin:(int)spinVal outVec:(double[kFeatDim])out {
+    double denom = std::max(15.0, (self.emaCycle > 10.0 ? self.emaCycle : 85.0));
+    double r = std::min(2.5, (double)spinVal / denom);
+    double phase = 2.0 * M_PI * ((double)spinVal / denom);
+    int prevCycle = _historyHits.empty() ? 0 : _historyHits.back();
+    double isAfterTriple = (self.spinsSinceTriple == 1) ? 1.0 : 0.0;
+    double isAfterSym    = (self.spinsSince12Sym == 1) ? 1.0 : 0.0;
+    double isTrashNow    = (self.trashStreak >= 3) ? 1.0 : 0.0;
+    double effAvgTrash   = std::max(1.0, self.avgTrashBeforeShape);
+    double trashDueRatio = std::min(2.5, (double)self.trashHitsSinceShape / effAvgTrash);
 
-- (BOOL)hasValidWebhook {
-    return (self.webhookURL && [self.webhookURL hasPrefix:@"https://script.google.com/macros/s/"]);
+    out[0]  = r;
+    out[1]  = r * r * 0.4;
+    out[2]  = std::sin(phase);
+    out[3]  = std::cos(phase);
+    out[4]  = (prevCycle >= 130) ? 1.0 : ((prevCycle > 0 && prevCycle <= 45) ? -0.5 : 0.0);
+    out[5]  = (prevCycle >= 130 && spinVal <= 45) ? 1.0 : 0.0;
+    out[6]  = isAfterTriple;
+    out[7]  = isAfterSym;
+    out[8]  = (self.trashStreak >= 4) ? std::min(2.0, (double)self.trashStreak / 5.0) : 0.0;
+    out[9]  = std::min(2.0, (double)[self sumVec:_twoSymWindow last:15] / 2.0);
+    out[10] = std::min(2.5, (double)self.dryStreak / std::max(2.5, [self currentAvgGap]));
+    out[11] = std::min(2.0, (double)[self sumVec:_tripleWindow last:10] / 2.0);
+    out[12] = (isAfterTriple > 0.5 && self.lastHitTrigger == 1) ? 1.0 : 0.0;
+    out[13] = (isTrashNow > 0.5 && self.lastHitTrigger == 1) ? 1.0 : 0.0;
+    out[14] = (isAfterTriple > 0.5 && self.lastHitTrigger == 3) ? 1.0 : 0.0;
+    out[15] = std::min(2.0, (double)self.consecTripleHits) * (isTrashNow > 0.5 ? 1.0 : -0.5);
+    out[16] = trashDueRatio;
+    out[17] = (isAfterTriple > 0.5 && trashDueRatio >= 0.85) ? 1.0 : 0.0;
 }
 
 - (NSArray<NSNumber *> *)arrayFromWeights:(const double[kFeatDim + 1])w {
@@ -907,175 +1041,207 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     }
 }
 
-- (void)loadSavedState {
-    std::lock_guard<std::recursive_mutex> lk(_stateMutex);
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    _currentSpin            = (int)[ud integerForKey:@"cm_cur_spin"];
-    _raidCount              = (int)[ud integerForKey:@"cm_raid_cnt"];
-    _attackCount            = (int)[ud integerForKey:@"cm_atk_cnt"];
-    _tripleSpinCount        = (int)[ud integerForKey:@"cm_tspin_cnt"];
-    _tripleShieldCount      = (int)[ud integerForKey:@"cm_tshield_cnt"];
-    _sym12CountCycle        = (int)[ud integerForKey:@"cm_sym12_cyc"];
-    _symAfterTripleCycle    = (int)[ud integerForKey:@"cm_sym_after3_cyc"];
-    _totalPostTripleOpps    = (int)[ud integerForKey:@"cm_post3_opps"];
-    _totalPostTripleSymHits = (int)[ud integerForKey:@"cm_post3_hits"];
-    _dryStreak              = (int)[ud integerForKey:@"cm_dry_cnt"];
-    _trashStreak            = (int)[ud integerForKey:@"cm_trash_cnt"];
-    _lastHitTrigger         = (int)[ud integerForKey:@"cm_last_hit_trig"];
-    _consecTripleHits       = (int)[ud integerForKey:@"cm_consec_tri_hits"];
-    _trashHitsSinceShape    = (int)[ud integerForKey:@"cm_v83_trash_since_shape"];
-    _trashRunCount          = (int)[ud integerForKey:@"cm_v83_trash_run_cnt"];
-    double savedAvgTr       = [ud doubleForKey:@"cm_v83_avg_trash_before_shape"];
-    if (savedAvgTr >= 1.0) _avgTrashBeforeShape = savedAvgTr;
-    double savedEma         = [ud doubleForKey:@"cm_ema_cyc"];
-    if (savedEma > 10.0) _emaCycle = savedEma;
-
-    if ([ud objectForKey:@"cm_v81_autostop_mode"]) {
-        _autoStopMode = (int)[ud integerForKey:@"cm_v81_autostop_mode"];
+- (NSDictionary *)evaluateBrainLockedForSpin:(int)spinVal {
+    if (!self.jsEvalFn) {
+        [self loadBrainScript:@(kEmbeddedBrainJS)];
     }
-    if ([ud objectForKey:@"cm_v84_stop_after_3sym"]) {
-        _stopAfter3SymHit = [ud boolForKey:@"cm_v84_stop_after_3sym"];
-    }
-    if ([ud objectForKey:@"cm_v83_use_ram"]) {
-        _useRamBrake = [ud boolForKey:@"cm_v83_use_ram"];
-    }
-    if ([ud objectForKey:@"cm_v8_tx"] && [ud objectForKey:@"cm_v8_ty"]) {
-        _targetX = [ud doubleForKey:@"cm_v8_tx"];
-        _targetY = [ud doubleForKey:@"cm_v8_ty"];
-        _targetSavedOnce = YES;
-    }
+    if (!self.jsEvalFn) return @{};
 
-    NSInteger sTr           = [ud integerForKey:@"cm_since_tri"];
-    if (sTr > 0) _spinsSinceTriple = (int)sTr;
-    _lastTripleKind         = (int)[ud integerForKey:@"cm_last_tri_kind"];
-    NSInteger s12           = [ud integerForKey:@"cm_since_12"];
-    if (s12 > 0) _spinsSince12Sym = (int)s12;
-    NSInteger savedSym      = [ud integerForKey:@"cm_target_sym"];
-    if (savedSym > 0) _targetSymId = (int32_t)savedSym;
+    int prevCycle = _historyHits.empty() ? 0 : _historyHits.back();
+    NSDictionary *st = @{
+        @"spinNo": @(std::max(1, spinVal)),
+        @"targetMode": @(self.targetMode),
+        @"emaCycle": @(self.emaCycle > 10.0 ? self.emaCycle : 85.0),
+        @"prevCycle": @(prevCycle),
+        @"spinsSinceTriple": @(self.spinsSinceTriple),
+        @"lastTripleKind": @(self.lastTripleKind),
+        @"spinsSince12Sym": @(self.spinsSince12Sym),
+        @"trashStreak": @(self.trashStreak),
+        @"twoSym15": @([self sumVec:_twoSymWindow last:15]),
+        @"dryStreak": @(self.dryStreak),
+        @"avgGap": @([self currentAvgGap]),
+        @"triples10": @([self sumVec:_tripleWindow last:10]),
+        @"lastHitTrigger": @(self.lastHitTrigger),
+        @"consecTripleHits": @(self.consecTripleHits),
+        @"trashHitsSinceShape": @(self.trashHitsSinceShape),
+        @"avgTrashBeforeShape": @(std::max(1.0, self.avgTrashBeforeShape)),
+        @"trashRunCount": @(self.trashRunCount),
+        @"sniperState": @(self.sniperState),
+        @"sniperShotNo": @(self.sniperShotNo),
+        @"cooldownLeft": @(self.cooldownLeft),
+        @"ai3W": [self arrayFromWeights:_ai3.w],
+        @"ai3Base": @(_ai3.baseRate),
+        @"ai3Steps": @(_ai3.trainSteps),
+        @"ai12W": [self arrayFromWeights:_ai12.w],
+        @"ai12Base": @(_ai12.baseRate),
+        @"ai12Steps": @(_ai12.trainSteps)
+    };
 
-    NSString *savedUrl = [ud stringForKey:@"cm_webhook_url"];
-    if (savedUrl && [savedUrl hasPrefix:@"https://script.google.com/macros/s/"]) {
-        _webhookURL = savedUrl;
-    } else if ([kDefaultWebhookURL hasPrefix:@"https://script.google.com/macros/s/"]) {
-        _webhookURL = kDefaultWebhookURL;
-    } else {
-        _webhookURL = @"";
-    }
-
-    NSArray<NSNumber *> *hist = [ud arrayForKey:@"cm_hist_3sym"];
-    _history3Sym.clear();
-    for (NSNumber *num in hist) _history3Sym.push_back(num.intValue);
-
-    NSArray<NSNumber *> *gaps = [ud arrayForKey:@"cm_sym_gaps"];
-    _symGaps.clear();
-    for (NSNumber *num in gaps) _symGaps.push_back(num.intValue);
-
-    NSArray<NSNumber *> *spArr = [ud arrayForKey:@"cm_bt_spins"];
-    if (spArr.count == 4) {
-        for (int i = 0; i < 4; i++) _spinsInState[i] = spArr[i].intValue;
-    }
-    NSArray<NSNumber *> *htArr = [ud arrayForKey:@"cm_bt_hits"];
-    if (htArr.count == 4) {
-        for (int i = 0; i < 4; i++) _hitsInState[i] = htArr[i].intValue;
-    }
-
-    [self loadWeights:_ai3.w  fromArray:[ud arrayForKey:@"cm_v83_w3"]];
-    [self loadWeights:_ai12.w fromArray:[ud arrayForKey:@"cm_v83_w12"]];
-    double b3 = [ud doubleForKey:@"cm_v83_b3"];
-    if (b3 > 0.005 && b3 < 0.8) _ai3.baseRate = b3;
-    double b12 = [ud doubleForKey:@"cm_v83_b12"];
-    if (b12 > 0.01 && b12 < 0.8) _ai12.baseRate = b12;
-    _ai3.trainSteps  = (int)[ud integerForKey:@"cm_v83_steps3"];
-    _ai12.trainSteps = (int)[ud integerForKey:@"cm_v83_steps12"];
-
-    NSArray<NSString *> *rows = [ud arrayForKey:@"cm_csv_rows_v3"];
-    if (rows) [_csvRows addObjectsFromArray:rows];
+    id<CMJSValueProto> outVal = [self.jsEvalFn callWithArguments:@[st]];
+    if (!outVal || [outVal isUndefined] || [outVal isNull]) return @{};
+    NSDictionary *res = [outVal toDictionary];
+    return [res isKindOfClass:[NSDictionary class]] ? res : @{};
 }
 
-- (void)saveState {
-    std::lock_guard<std::recursive_mutex> lk(_stateMutex);
+// ======================== LUU / TAI TRANG THAI TACH RIENG TUNG ACC ========================
+- (void)loadGlobalSettings {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud setInteger:_currentSpin forKey:@"cm_cur_spin"];
-    [ud setInteger:_raidCount forKey:@"cm_raid_cnt"];
-    [ud setInteger:_attackCount forKey:@"cm_atk_cnt"];
-    [ud setInteger:_tripleSpinCount forKey:@"cm_tspin_cnt"];
-    [ud setInteger:_tripleShieldCount forKey:@"cm_tshield_cnt"];
-    [ud setInteger:_sym12CountCycle forKey:@"cm_sym12_cyc"];
-    [ud setInteger:_symAfterTripleCycle forKey:@"cm_sym_after3_cyc"];
-    [ud setInteger:_totalPostTripleOpps forKey:@"cm_post3_opps"];
-    [ud setInteger:_totalPostTripleSymHits forKey:@"cm_post3_hits"];
-    [ud setInteger:_dryStreak forKey:@"cm_dry_cnt"];
-    [ud setInteger:_trashStreak forKey:@"cm_trash_cnt"];
-    [ud setInteger:_lastHitTrigger forKey:@"cm_last_hit_trig"];
-    [ud setInteger:_consecTripleHits forKey:@"cm_consec_tri_hits"];
-    [ud setInteger:_trashHitsSinceShape forKey:@"cm_v83_trash_since_shape"];
-    [ud setInteger:_trashRunCount forKey:@"cm_v83_trash_run_cnt"];
-    [ud setDouble:_avgTrashBeforeShape forKey:@"cm_v83_avg_trash_before_shape"];
-    [ud setDouble:_emaCycle forKey:@"cm_ema_cyc"];
-    [ud setInteger:_autoStopMode forKey:@"cm_v81_autostop_mode"];
-    [ud setBool:_stopAfter3SymHit forKey:@"cm_v84_stop_after_3sym"];
-    [ud setBool:_useRamBrake forKey:@"cm_v83_use_ram"];
-    if (_targetSavedOnce) {
-        [ud setDouble:_targetX forKey:@"cm_v8_tx"];
-        [ud setDouble:_targetY forKey:@"cm_v8_ty"];
-    }
-    [ud setInteger:_spinsSinceTriple forKey:@"cm_since_tri"];
-    [ud setInteger:_lastTripleKind forKey:@"cm_last_tri_kind"];
-    [ud setInteger:_spinsSince12Sym forKey:@"cm_since_12"];
-    [ud setInteger:_targetSymId forKey:@"cm_target_sym"];
+    if ([ud objectForKey:@"cm9_autostop_mode"]) _autoStopMode = (int)[ud integerForKey:@"cm9_autostop_mode"];
+    if ([ud objectForKey:@"cm9_stop_after_target"]) _stopAfterTarget = [ud boolForKey:@"cm9_stop_after_target"];
+    _targetMode = (int)[ud integerForKey:@"cm9_target_mode"];
+    _manualAccOverride = (int)[ud integerForKey:@"cm9_manual_acc"];
+    _cachedBrainJS = [ud stringForKey:@"cm9_cached_brain_js"];
+
+    NSString *savedUrl = [ud stringForKey:@"cm_webhook_url"];
+    if (savedUrl && [savedUrl hasPrefix:@"https://script.google.com/macros/s/"]) _webhookURL = savedUrl;
+    else if ([kDefaultWebhookURL hasPrefix:@"https://script.google.com/macros/s/"]) _webhookURL = kDefaultWebhookURL;
+    else _webhookURL = @"";
+}
+
+- (void)saveGlobalSettings {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setInteger:_autoStopMode forKey:@"cm9_autostop_mode"];
+    [ud setBool:_stopAfterTarget forKey:@"cm9_stop_after_target"];
+    [ud setInteger:_targetMode forKey:@"cm9_target_mode"];
+    [ud setInteger:_manualAccOverride forKey:@"cm9_manual_acc"];
+    if (_cachedBrainJS.length > 50) [ud setObject:_cachedBrainJS forKey:@"cm9_cached_brain_js"];
     if (_webhookURL) [ud setObject:_webhookURL forKey:@"cm_webhook_url"];
-
-    NSMutableArray *hist = [NSMutableArray arrayWithCapacity:_history3Sym.size()];
-    for (int v : _history3Sym) [hist addObject:@(v)];
-    [ud setObject:hist forKey:@"cm_hist_3sym"];
-
-    NSMutableArray *gaps = [NSMutableArray arrayWithCapacity:_symGaps.size()];
-    for (int v : _symGaps) [gaps addObject:@(v)];
-    [ud setObject:gaps forKey:@"cm_sym_gaps"];
-
-    [ud setObject:@[@(_spinsInState[0]), @(_spinsInState[1]), @(_spinsInState[2]), @(_spinsInState[3])] forKey:@"cm_bt_spins"];
-    [ud setObject:@[@(_hitsInState[0]),  @(_hitsInState[1]),  @(_hitsInState[2]),  @(_hitsInState[3])]  forKey:@"cm_bt_hits"];
-
-    [ud setObject:[self arrayFromWeights:_ai3.w]  forKey:@"cm_v83_w3"];
-    [ud setObject:[self arrayFromWeights:_ai12.w] forKey:@"cm_v83_w12"];
-    [ud setDouble:_ai3.baseRate  forKey:@"cm_v83_b3"];
-    [ud setDouble:_ai12.baseRate forKey:@"cm_v83_b12"];
-    [ud setInteger:_ai3.trainSteps  forKey:@"cm_v83_steps3"];
-    [ud setInteger:_ai12.trainSteps forKey:@"cm_v83_steps12"];
-    [ud setObject:_csvRows forKey:@"cm_csv_rows_v3"];
     [ud synchronize];
 }
 
-// ======================== PHANH RAM < 2ms (CHO X100) + DU PHONG CHAM AO ========================
-- (BOOL)ramBrakeAutoSpin:(uintptr_t)inst oldStateOut:(int32_t *)oldOut newStateOut:(int32_t *)newOut {
+- (void)loadAccountState {
+    std::lock_guard<std::recursive_mutex> lk(_stateMutex);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *p = [self statePrefix];
+
+    _currentSpin         = (int)[ud integerForKey:[p stringByAppendingString:@"cur_spin"]];
+    _raidCount           = (int)[ud integerForKey:[p stringByAppendingString:@"raid_cnt"]];
+    _attackCount         = (int)[ud integerForKey:[p stringByAppendingString:@"atk_cnt"]];
+    _tripleSpinCount     = (int)[ud integerForKey:[p stringByAppendingString:@"tspin_cnt"]];
+    _tripleShieldCount   = (int)[ud integerForKey:[p stringByAppendingString:@"tshield_cnt"]];
+    _partialCountCycle   = (int)[ud integerForKey:[p stringByAppendingString:@"part_cyc"]];
+    _symAfterTripleCycle = (int)[ud integerForKey:[p stringByAppendingString:@"after3_cyc"]];
+    _dryStreak           = (int)[ud integerForKey:[p stringByAppendingString:@"dry_cnt"]];
+    _trashStreak         = (int)[ud integerForKey:[p stringByAppendingString:@"trash_cnt"]];
+    _lastHitTrigger      = (int)[ud integerForKey:[p stringByAppendingString:@"last_trig"]];
+    _consecTripleHits    = (int)[ud integerForKey:[p stringByAppendingString:@"consec_tri"]];
+    _trashHitsSinceShape = (int)[ud integerForKey:[p stringByAppendingString:@"tr_since"]];
+    _trashRunCount       = (int)[ud integerForKey:[p stringByAppendingString:@"tr_runcnt"]];
+
+    double savedAvgTr = [ud doubleForKey:[p stringByAppendingString:@"avg_tr"]];
+    _avgTrashBeforeShape = (savedAvgTr >= 1.0) ? savedAvgTr : 2.5;
+
+    double savedEma = [ud doubleForKey:[p stringByAppendingString:@"ema_cyc"]];
+    _emaCycle = (savedEma > 10.0) ? savedEma : (self.targetMode == 0 ? 85.0 : 28.0);
+
+    NSInteger sTr = [ud integerForKey:[p stringByAppendingString:@"since_tri"]];
+    _spinsSinceTriple = (sTr > 0) ? (int)sTr : 999;
+    _lastTripleKind   = (int)[ud integerForKey:[p stringByAppendingString:@"last_tri_k"]];
+    NSInteger s12 = [ud integerForKey:[p stringByAppendingString:@"since_12"]];
+    _spinsSince12Sym  = (s12 > 0) ? (int)s12 : 999;
+
+    NSInteger detSym = [ud integerForKey:[p stringByAppendingString:@"det_sym"]];
+    _detectedSymId = (detSym >= 20) ? (int32_t)detSym : 30;
+
+    NSString *disp = [ud stringForKey:[p stringByAppendingString:@"disp_name"]];
+    _accountDisplayName = (disp.length > 0) ? disp : [self shortAccountLabel:self.accountId];
+
+    _historyHits.clear();
+    for (NSNumber *num in [ud arrayForKey:[p stringByAppendingString:@"hist"]]) _historyHits.push_back(num.intValue);
+
+    _symGaps.clear();
+    for (NSNumber *num in [ud arrayForKey:[p stringByAppendingString:@"gaps"]]) _symGaps.push_back(num.intValue);
+
+    for (int i = 0; i < 4; i++) { _spinsInState[i] = 0; _hitsInState[i] = 0; }
+    NSArray<NSNumber *> *spArr = [ud arrayForKey:[p stringByAppendingString:@"bt_sp"]];
+    if (spArr.count == 4) for (int i = 0; i < 4; i++) _spinsInState[i] = spArr[i].intValue;
+    NSArray<NSNumber *> *htArr = [ud arrayForKey:[p stringByAppendingString:@"bt_ht"]];
+    if (htArr.count == 4) for (int i = 0; i < 4; i++) _hitsInState[i] = htArr[i].intValue;
+
+    _ai3.reset(0.025);
+    _ai12.reset(0.22);
+    [self loadWeights:_ai3.w  fromArray:[ud arrayForKey:[p stringByAppendingString:@"w3"]]];
+    [self loadWeights:_ai12.w fromArray:[ud arrayForKey:[p stringByAppendingString:@"w12"]]];
+    double b3 = [ud doubleForKey:[p stringByAppendingString:@"b3"]];
+    if (b3 > 0.005 && b3 < 0.8) _ai3.baseRate = b3;
+    double b12 = [ud doubleForKey:[p stringByAppendingString:@"b12"]];
+    if (b12 > 0.01 && b12 < 0.8) _ai12.baseRate = b12;
+    _ai3.trainSteps  = (int)[ud integerForKey:[p stringByAppendingString:@"st3"]];
+    _ai12.trainSteps = (int)[ud integerForKey:[p stringByAppendingString:@"st12"]];
+
+    _sniperState = 0; _sniperShotNo = 0; _cooldownLeft = 0; _stop12Cooldown = 0;
+    _autoStoppedThisBurst = NO;
+    _twoSymWindow.clear(); _tripleWindow.clear(); _pending3.clear(); _pending12.clear();
+    [_currentCycleLogs removeAllObjects];
+}
+
+- (void)saveAccountState {
+    std::lock_guard<std::recursive_mutex> lk(_stateMutex);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *p = [self statePrefix];
+
+    [ud setInteger:_currentSpin forKey:[p stringByAppendingString:@"cur_spin"]];
+    [ud setInteger:_raidCount forKey:[p stringByAppendingString:@"raid_cnt"]];
+    [ud setInteger:_attackCount forKey:[p stringByAppendingString:@"atk_cnt"]];
+    [ud setInteger:_tripleSpinCount forKey:[p stringByAppendingString:@"tspin_cnt"]];
+    [ud setInteger:_tripleShieldCount forKey:[p stringByAppendingString:@"tshield_cnt"]];
+    [ud setInteger:_partialCountCycle forKey:[p stringByAppendingString:@"part_cyc"]];
+    [ud setInteger:_symAfterTripleCycle forKey:[p stringByAppendingString:@"after3_cyc"]];
+    [ud setInteger:_dryStreak forKey:[p stringByAppendingString:@"dry_cnt"]];
+    [ud setInteger:_trashStreak forKey:[p stringByAppendingString:@"trash_cnt"]];
+    [ud setInteger:_lastHitTrigger forKey:[p stringByAppendingString:@"last_trig"]];
+    [ud setInteger:_consecTripleHits forKey:[p stringByAppendingString:@"consec_tri"]];
+    [ud setInteger:_trashHitsSinceShape forKey:[p stringByAppendingString:@"tr_since"]];
+    [ud setInteger:_trashRunCount forKey:[p stringByAppendingString:@"tr_runcnt"]];
+    [ud setDouble:_avgTrashBeforeShape forKey:[p stringByAppendingString:@"avg_tr"]];
+    [ud setDouble:_emaCycle forKey:[p stringByAppendingString:@"ema_cyc"]];
+    [ud setInteger:_spinsSinceTriple forKey:[p stringByAppendingString:@"since_tri"]];
+    [ud setInteger:_lastTripleKind forKey:[p stringByAppendingString:@"last_tri_k"]];
+    [ud setInteger:_spinsSince12Sym forKey:[p stringByAppendingString:@"since_12"]];
+    [ud setInteger:_detectedSymId forKey:[p stringByAppendingString:@"det_sym"]];
+    if (_accountDisplayName) [ud setObject:_accountDisplayName forKey:[p stringByAppendingString:@"disp_name"]];
+
+    NSMutableArray *hist = [NSMutableArray arrayWithCapacity:_historyHits.size()];
+    for (int v : _historyHits) [hist addObject:@(v)];
+    [ud setObject:hist forKey:[p stringByAppendingString:@"hist"]];
+
+    NSMutableArray *gaps = [NSMutableArray arrayWithCapacity:_symGaps.size()];
+    for (int v : _symGaps) [gaps addObject:@(v)];
+    [ud setObject:gaps forKey:[p stringByAppendingString:@"gaps"]];
+
+    [ud setObject:@[@(_spinsInState[0]), @(_spinsInState[1]), @(_spinsInState[2]), @(_spinsInState[3])] forKey:[p stringByAppendingString:@"bt_sp"]];
+    [ud setObject:@[@(_hitsInState[0]),  @(_hitsInState[1]),  @(_hitsInState[2]),  @(_hitsInState[3])]  forKey:[p stringByAppendingString:@"bt_ht"]];
+
+    [ud setObject:[self arrayFromWeights:_ai3.w]  forKey:[p stringByAppendingString:@"w3"]];
+    [ud setObject:[self arrayFromWeights:_ai12.w] forKey:[p stringByAppendingString:@"w12"]];
+    [ud setDouble:_ai3.baseRate  forKey:[p stringByAppendingString:@"b3"]];
+    [ud setDouble:_ai12.baseRate forKey:[p stringByAppendingString:@"b12"]];
+    [ud setInteger:_ai3.trainSteps  forKey:[p stringByAppendingString:@"st3"]];
+    [ud setInteger:_ai12.trainSteps forKey:[p stringByAppendingString:@"st12"]];
+    [ud synchronize];
+}
+
+// ======================== PHANH RAM < 2ms + DU PHONG CHAM AO ========================
+- (BOOL)ramBrakeAutoSpin:(uintptr_t)inst {
     if (inst == 0) return NO;
     int32_t curSt = -1;
-    if (!cm_safe_read(inst + kOffset_SpinButtonState, &curSt, sizeof(curSt))) return NO;
+    if (!cm_safe_read(inst + _cfg.offSpinBtnState, &curSt, sizeof(curSt))) return NO;
     int32_t targetIdle = self.hasIdleBtnState ? self.idleSpinBtnState : 0;
-    if (oldOut) *oldOut = curSt;
-    if (newOut) *newOut = targetIdle;
-
     BOOL wrote = NO;
     if (curSt >= 0 && curSt <= 5 && curSt != targetIdle) {
-        if (cm_safe_write(inst + kOffset_SpinButtonState, &targetIdle, sizeof(targetIdle))) {
-            wrote = YES;
-        }
+        if (cm_safe_write(inst + _cfg.offSpinBtnState, &targetIdle, sizeof(targetIdle))) wrote = YES;
     }
     uint8_t pend = 0;
-    if (cm_safe_read(inst + kOffset_IsResumeAutoPending, &pend, 1) && pend != 0) {
+    if (cm_safe_read(inst + _cfg.offResumeAutoPending, &pend, 1) && pend != 0) {
         uint8_t zero = 0;
-        if (cm_safe_write(inst + kOffset_IsResumeAutoPending, &zero, 1)) {
-            wrote = YES;
-        }
+        if (cm_safe_write(inst + _cfg.offResumeAutoPending, &zero, 1)) wrote = YES;
     }
     return wrote;
 }
 
 - (UIView *)findUnityViewIn:(UIView *)root {
     if (!root) return nil;
-    if (root == self.panelView || root == self.miniBubble || root == self.xrayPanel || root == self.targetDot) {
-        return nil;
-    }
+    if (root == self.panelView || root == self.miniBubble || root == self.xrayPanel) return nil;
     NSString *cls = NSStringFromClass([root class]);
     if ([cls rangeOfString:@"UnityView"].location != NSNotFound ||
         [cls rangeOfString:@"UnityDefaultView"].location != NSNotFound ||
@@ -1089,61 +1255,38 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     return nil;
 }
 
-- (void)fireVirtualTapAtSavedTargetNow {
-    void (^execTap)(void) = ^{
+- (void)fireVirtualTapFallback {
+    dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = [self activeWindow];
         if (!win) return;
-
-        CGPoint pt = self.targetSavedOnce
-            ? CGPointMake(self.targetX, self.targetY)
-            : CGPointMake(win.bounds.size.width * 0.5, win.bounds.size.height * 0.855);
-
+        CGPoint pt = CGPointMake(win.bounds.size.width * self->_cfg.tapXRatio, win.bounds.size.height * self->_cfg.tapYRatio);
         UIView *unityView = [self findUnityViewIn:win];
-        if (!unityView) {
-            BOOL pH = self.panelView.hidden, bH = self.miniBubble.hidden;
-            BOOL xH = self.xrayPanel.hidden, dH = self.targetDot.hidden;
-            self.panelView.hidden = YES; self.miniBubble.hidden = YES;
-            self.xrayPanel.hidden = YES; self.targetDot.hidden = YES;
-            unityView = [win hitTest:pt withEvent:nil];
-            self.panelView.hidden = pH; self.miniBubble.hidden = bH;
-            self.xrayPanel.hidden = xH; self.targetDot.hidden = dH;
-        }
         if (!unityView) return;
 
         NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
         CMFakeTouch *touch = [[CMFakeTouch alloc] init];
-        touch.pointInWin = pt;
-        touch.targetWin = win;
-        touch.targetView = unityView;
-        touch.fakePhase = UITouchPhaseBegan;
-        touch.fakeTime = now;
-        touch.fakeTapCount = 1;
-
+        touch.pointInWin = pt; touch.targetWin = win; touch.targetView = unityView;
+        touch.fakePhase = UITouchPhaseBegan; touch.fakeTime = now; touch.fakeTapCount = 1;
         NSSet *tSet = [NSSet setWithObject:touch];
         CMFakeEvent *ev = [[CMFakeEvent alloc] init];
-        ev.fakeTouches = tSet;
-        ev.fakeTime = now;
-
+        ev.fakeTouches = tSet; ev.fakeTime = now;
         [unityView touchesBegan:tSet withEvent:(UIEvent *)ev];
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.035 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             NSTimeInterval tEnd = [[NSProcessInfo processInfo] systemUptime];
-            touch.fakePhase = UITouchPhaseEnded;
-            touch.fakeTime = tEnd;
-            ev.fakeTime = tEnd;
+            touch.fakePhase = UITouchPhaseEnded; touch.fakeTime = tEnd; ev.fakeTime = tEnd;
             [unityView touchesEnded:tSet withEvent:(UIEvent *)ev];
         });
-    };
-
-    if ([NSThread isMainThread]) execTap();
-    else dispatch_async(dispatch_get_main_queue(), execTap);
+    });
 }
 
-// ======================== KEO BO NAO AI 4000 VONG TU SHEETS ========================
-- (void)pullHistoryFromGoogleSheetsForce:(BOOL)force {
+// ======================== KEO NAO AI + TU UPDATE BRAIN.JS TU SHEETS ========================
+- (void)pullFromSheetsForce:(BOOL)force {
     if (![self hasValidWebhook]) return;
-    NSString *encAcc = [self.accountTag stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-    NSString *fullUrl = [NSString stringWithFormat:@"%@?account=%@", self.webhookURL, encAcc ?: @""];
+    NSString *reqAcc = [self.accountId copy];
+    NSString *reqTarget = [self targetTag];
+    NSString *encAcc = [reqAcc stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *fullUrl = [NSString stringWithFormat:@"%@?account=%@&target=%@", self.webhookURL, encAcc ?: @"", reqTarget];
     NSURL *url = [NSURL URLWithString:fullUrl];
     if (!url) return;
 
@@ -1163,41 +1306,42 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         NSArray *histArr = [dict[@"history"] isKindOfClass:[NSArray class]] ? dict[@"history"] : nil;
         NSArray *hitsArr = [dict[@"hits"] isKindOfClass:[NSArray class]] ? dict[@"hits"] : nil;
         NSArray *spinsArr = [dict[@"spins"] isKindOfClass:[NSArray class]] ? dict[@"spins"] : nil;
-        NSArray *csvArr = [dict[@"csv_rows"] isKindOfClass:[NSArray class]] ? dict[@"csv_rows"] : nil;
         NSDictionary *aiDict = [dict[@"ai"] isKindOfClass:[NSDictionary class]] ? dict[@"ai"] : nil;
+        NSString *tabName = [dict[@"tab_name"] isKindOfClass:[NSString class]] ? dict[@"tab_name"] : nil;
+        NSString *remoteBrain = [dict[@"brain_js"] isKindOfClass:[NSString class]] ? dict[@"brain_js"] : nil;
         double avgGap = [dict[@"avg_gap"] doubleValue];
 
         dispatch_async(dispatch_get_main_queue(), ^{
             CMCounterHUD *strongSelf = weakSelf;
             if (!strongSelf) return;
 
+            BOOL brainUpdated = NO;
+            if (remoteBrain.length > 50 && ![remoteBrain isEqualToString:strongSelf.cachedBrainJS]) {
+                strongSelf.cachedBrainJS = remoteBrain;
+                [strongSelf loadBrainScript:remoteBrain];
+                [strongSelf saveGlobalSettings];
+                brainUpdated = YES;
+            } else if (force && remoteBrain.length > 50) {
+                [strongSelf loadBrainScript:remoteBrain];
+            }
+
+            if (![strongSelf.accountId isEqualToString:reqAcc] || ![[strongSelf targetTag] isEqualToString:reqTarget]) {
+                [strongSelf refreshUI];
+                return;
+            }
+
             BOOL updated = NO;
             {
                 std::lock_guard<std::recursive_mutex> lk(strongSelf->_stateMutex);
-                size_t cloudCount = histArr ? histArr.count : 0;
-                size_t localCount = strongSelf->_history3Sym.size();
+                if (tabName.length > 0) strongSelf.accountDisplayName = tabName;
 
-                if (cloudCount > 0 && (force || cloudCount > localCount)) {
-                    strongSelf->_history3Sym.clear();
-                    for (NSNumber *num in histArr) {
-                        int v = num.intValue;
-                        if (v > 0) strongSelf->_history3Sym.push_back(v);
-                    }
-                    if (hitsArr.count == 4) {
-                        for (int i = 0; i < 4; i++) strongSelf->_hitsInState[i] = [hitsArr[i] intValue];
-                    }
-                    if (spinsArr.count == 4) {
-                        for (int i = 0; i < 4; i++) strongSelf->_spinsInState[i] = [spinsArr[i] intValue];
-                    }
-                    if (strongSelf->_symGaps.empty() && avgGap > 0.0) {
-                        strongSelf->_symGaps.push_back((int)std::round(avgGap));
-                    }
-                    if (csvArr && csvArr.count > 0) {
-                        [strongSelf.csvRows removeAllObjects];
-                        for (id item in csvArr) {
-                            if ([item isKindOfClass:[NSString class]]) [strongSelf.csvRows addObject:item];
-                        }
-                    }
+                size_t cloudCount = histArr ? histArr.count : 0;
+                if (cloudCount > 0 && (force || cloudCount > strongSelf->_historyHits.size())) {
+                    strongSelf->_historyHits.clear();
+                    for (NSNumber *num in histArr) if (num.intValue > 0) strongSelf->_historyHits.push_back(num.intValue);
+                    if (hitsArr.count == 4)  for (int i = 0; i < 4; i++) strongSelf->_hitsInState[i] = [hitsArr[i] intValue];
+                    if (spinsArr.count == 4) for (int i = 0; i < 4; i++) strongSelf->_spinsInState[i] = [spinsArr[i] intValue];
+                    if (strongSelf->_symGaps.empty() && avgGap > 0.0) strongSelf->_symGaps.push_back((int)std::round(avgGap));
                     updated = YES;
                 }
 
@@ -1227,22 +1371,22 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
                 }
             }
 
-            if (updated) {
-                strongSelf.lastReelText = [NSString stringWithFormat:@"v8.4 AI: Học %dv | TB đảo %.1f lần Rác",
-                                           strongSelf->_ai3.trainSteps, strongSelf.avgTrashBeforeShape];
-                [strongSelf saveState];
-                [strongSelf refreshUI];
-            } else if (force) {
-                strongSelf.lastReelText = [NSString stringWithFormat:@"v8.4 AI: Đã đồng bộ (%d mẫu)",
-                                           strongSelf->_ai3.trainSteps];
-                [strongSelf refreshUI];
+            if (brainUpdated) {
+                strongSelf.lastReelText = [NSString stringWithFormat:@"✨ Đã tự Update Brain v%@ + %d mẫu!",
+                                           strongSelf.brainVersion, strongSelf->_ai3.trainSteps];
+                [strongSelf saveAccountState];
+            } else if (updated || force) {
+                strongSelf.lastReelText = [NSString stringWithFormat:@"Sync [%@]: %zu CK • %d mẫu (B:%@)",
+                                           strongSelf.accountDisplayName, strongSelf->_historyHits.size(),
+                                           strongSelf->_ai3.trainSteps, strongSelf.brainVersion];
+                [strongSelf saveAccountState];
             }
+            [strongSelf refreshUI];
         });
     }];
     [task resume];
 }
 
-// ======================== DAY DU LIEU LEN SHEETS ========================
 - (NSString *)buildSummaryText {
     std::lock_guard<std::recursive_mutex> lk(_stateMutex);
     int totSpins = _spinsInState[0] + _spinsInState[1] + _spinsInState[2] + _spinsInState[3];
@@ -1254,11 +1398,10 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     double lift    = (allRate > 1e-6) ? (redRate / allRate) : 0.0;
 
     return [NSString stringWithFormat:
-            @"[v8.4 RAMBrake] X:%d/%d V:%d/%d Do:%d/%d T:%d/%d | Lift %.2fx | Rac->Hinh TB:%.1f | Mau:%d",
-            _hitsInState[0], _spinsInState[0],
-            _hitsInState[1], _spinsInState[1],
-            _hitsInState[2], _spinsInState[2],
-            _hitsInState[3], _spinsInState[3],
+            @"[v9.0 B:%@] X:%d/%d V:%d/%d Do:%d/%d T:%d/%d | Lift %.2fx | Rac->Hinh TB:%.1f | Mau:%d",
+            self.brainVersion,
+            _hitsInState[0], _spinsInState[0], _hitsInState[1], _spinsInState[1],
+            _hitsInState[2], _spinsInState[2], _hitsInState[3], _spinsInState[3],
             lift, self.avgTrashBeforeShape, _ai3.trainSteps];
 }
 
@@ -1294,15 +1437,14 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     [task resume];
 }
 
+// ======================== GIAO DIEN SIEU TOI GIAN (6 NUT GON) ========================
 - (UIWindow *)activeWindow {
     if (@available(iOS 13.0, *)) {
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
             if (scene.activationState == UISceneActivationStateForegroundActive &&
                 [scene isKindOfClass:[UIWindowScene class]]) {
                 UIWindowScene *ws = (UIWindowScene *)scene;
-                for (UIWindow *w in ws.windows) {
-                    if (w.isKeyWindow && !w.hidden) return w;
-                }
+                for (UIWindow *w in ws.windows) if (w.isKeyWindow && !w.hidden) return w;
                 if (ws.windows.firstObject) return ws.windows.firstObject;
             }
         }
@@ -1325,7 +1467,7 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
 - (void)setupUI {
     if (self.panelView) return;
 
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(14, 54, 282, 322)];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(14, 54, 278, 256)];
     panel.backgroundColor = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.93];
     panel.layer.cornerRadius = 14;
     panel.layer.borderWidth = 1.5;
@@ -1333,28 +1475,31 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     panel.clipsToBounds = YES;
     [panel addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
 
-    [panel addSubview:[self makeBtn:@"—" frame:CGRectMake(244, 5, 32, 24)
+    [panel addSubview:[self makeBtn:@"—" frame:CGRectMake(240, 5, 32, 24)
                                  bg:[UIColor colorWithWhite:1.0 alpha:0.20]
                                  fg:UIColor.whiteColor sel:@selector(onMinimize)]];
 
-    self.badgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 232, 19)];
+    self.badgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 228, 19)];
     self.badgeLabel.font = [UIFont boldSystemFontOfSize:11];
     self.badgeLabel.textAlignment = NSTextAlignmentCenter;
     self.badgeLabel.adjustsFontSizeToFitWidth = YES;
     self.badgeLabel.minimumScaleFactor = 0.72;
     [panel addSubview:self.badgeLabel];
 
-    self.tierLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 25, 232, 14)];
+    // Cham vao dong nay neu can ep doi tay Auto(FB) / Acc chinh / Acc phu
+    self.tierLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 25, 228, 15)];
     self.tierLabel.font = [UIFont boldSystemFontOfSize:9.5];
     self.tierLabel.textAlignment = NSTextAlignmentCenter;
+    self.tierLabel.userInteractionEnabled = YES;
+    [self.tierLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onTapAccountHeader)]];
     [panel addSubview:self.tierLabel];
 
-    self.spinLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 39, 266, 34)];
+    self.spinLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 40, 262, 34)];
     self.spinLabel.font = [UIFont monospacedDigitSystemFontOfSize:32 weight:UIFontWeightHeavy];
     self.spinLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.spinLabel];
 
-    self.ruleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 74, 266, 15)];
+    self.ruleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 75, 262, 15)];
     self.ruleLabel.font = [UIFont boldSystemFontOfSize:9.8];
     self.ruleLabel.textAlignment = NSTextAlignmentCenter;
     self.ruleLabel.textColor = [UIColor colorWithRed:0.55 green:0.96 blue:0.86 alpha:1.0];
@@ -1362,12 +1507,12 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     self.ruleLabel.minimumScaleFactor = 0.75;
     [panel addSubview:self.ruleLabel];
 
-    self.statLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 91, 266, 14)];
+    self.statLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 92, 262, 14)];
     self.statLabel.font = [UIFont systemFontOfSize:9.8];
     self.statLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.statLabel];
 
-    self.cmd12Label = [[UILabel alloc] initWithFrame:CGRectMake(8, 108, 266, 22)];
+    self.cmd12Label = [[UILabel alloc] initWithFrame:CGRectMake(8, 109, 262, 22)];
     self.cmd12Label.font = [UIFont boldSystemFontOfSize:10];
     self.cmd12Label.textAlignment = NSTextAlignmentCenter;
     self.cmd12Label.layer.cornerRadius = 6;
@@ -1376,93 +1521,52 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     self.cmd12Label.minimumScaleFactor = 0.74;
     [panel addSubview:self.cmd12Label];
 
-    self.scoreLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 134, 266, 14)];
+    self.scoreLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 134, 262, 14)];
     self.scoreLabel.font = [UIFont systemFontOfSize:10];
     self.scoreLabel.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:self.scoreLabel];
 
-    self.raLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, 262, 14)];
+    self.raLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 150, 258, 14)];
     self.raLabel.font = [UIFont boldSystemFontOfSize:10];
     [panel addSubview:self.raLabel];
 
-    self.lastReelLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 166, 262, 14)];
-    self.lastReelLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightMedium];
+    self.lastReelLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 166, 258, 14)];
+    self.lastReelLabel.font = [UIFont monospacedSystemFontOfSize:9.8 weight:UIFontWeightMedium];
     self.lastReelLabel.textColor = [UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:1.0];
     [panel addSubview:self.lastReelLabel];
 
-    // Hang 1: Stop AI | Phanh:RAM/Cham | Tam | Test
-    self.autoStopBtn = [self makeBtn:@"Stop:ALL" frame:CGRectMake(8, 186, 76, 26)
+    // Hang 1: Stop AI | No->Dung (nut rieng) | Muc tieu (Sym/Heo/Bua/H+B)
+    self.autoStopBtn = [self makeBtn:@"Stop:ALL" frame:CGRectMake(8, 186, 80, 27)
                                   bg:[UIColor colorWithRed:0.95 green:0.30 blue:0.35 alpha:0.80]
                                   fg:UIColor.whiteColor sel:@selector(onCycleAutoStopMode)];
     [panel addSubview:self.autoStopBtn];
 
-    self.brakeModeBtn = [self makeBtn:@"Phanh:RAM" frame:CGRectMake(88, 186, 74, 26)
-                                   bg:[UIColor colorWithRed:0.20 green:0.72 blue:0.55 alpha:0.80]
-                                   fg:UIColor.whiteColor sel:@selector(onToggleBrakeMode)];
-    [panel addSubview:self.brakeModeBtn];
-
-    self.aimBtn = [self makeBtn:@"🎯 Tâm" frame:CGRectMake(166, 186, 52, 26)
-                             bg:[UIColor colorWithRed:0.98 green:0.62 blue:0.15 alpha:0.55]
-                             fg:UIColor.whiteColor sel:@selector(onToggleAimMode)];
-    [panel addSubview:self.aimBtn];
-
-    self.testTapBtn = [self makeBtn:@"Test" frame:CGRectMake(222, 186, 52, 26)
-                                 bg:[UIColor colorWithRed:0.35 green:0.65 blue:0.98 alpha:0.60]
-                                 fg:UIColor.whiteColor sel:@selector(onTestBrake)];
-    [panel addSubview:self.testTapBtn];
-
-    // Hang 2 (MOI): Nut ON/OFF rieng cho tinh nang "No 3 Sym xong -> Tu dong dung"
-    self.stopOn3SymBtn = [self makeBtn:@"🛑 Nổ 3 Sym → Tự dừng: ON" frame:CGRectMake(8, 218, 266, 26)
+    self.stopOn3SymBtn = [self makeBtn:@"Nổ→Dừng:ON" frame:CGRectMake(92, 186, 100, 27)
                                     bg:[UIColor colorWithRed:0.92 green:0.26 blue:0.46 alpha:0.85]
-                                    fg:UIColor.whiteColor sel:@selector(onToggleStopAfter3Sym)];
+                                    fg:UIColor.whiteColor sel:@selector(onToggleStopAfterTarget)];
     [panel addSubview:self.stopOn3SymBtn];
 
-    // Hang 3: Chinh tay & No 3 Sym
-    UIColor *darkBtn = [UIColor colorWithWhite:1.0 alpha:0.15];
-    [panel addSubview:[self makeBtn:@"-1" frame:CGRectMake(8, 250, 36, 26) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onMinus)]];
-    [panel addSubview:[self makeBtn:@"+1" frame:CGRectMake(48, 250, 36, 26) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onPlus)]];
-    [panel addSubview:[self makeBtn:@"Nổ 3 Sym" frame:CGRectMake(88, 250, 104, 26)
-                                 bg:[UIColor colorWithRed:0.95 green:0.55 blue:0.66 alpha:1.0]
-                                 fg:UIColor.blackColor sel:@selector(onManual3Sym)]];
-    [panel addSubview:[self makeBtn:@"Về 0" frame:CGRectMake(196, 250, 78, 26) bg:darkBtn fg:UIColor.whiteColor sel:@selector(onReset0)]];
+    self.targetModeBtn = [self makeBtn:@"Ăn:Sym" frame:CGRectMake(196, 186, 74, 27)
+                                    bg:[UIColor colorWithRed:0.32 green:0.58 blue:0.95 alpha:0.75]
+                                    fg:UIColor.whiteColor sel:@selector(onCycleTargetMode)];
+    [panel addSubview:self.targetModeBtn];
 
-    // Hang 4: X-Ray, Sym, Doc, Xoa
-    self.xrayBtn = [self makeBtn:@"X-Ray" frame:CGRectMake(8, 282, 58, 26)
-                              bg:[UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.35]
+    // Hang 2: X-Ray | Ve 0 | Update (Keo Brain.js + Sync Sheets)
+    UIColor *darkBtn = [UIColor colorWithWhite:1.0 alpha:0.15];
+    self.xrayBtn = [self makeBtn:@"X-Ray" frame:CGRectMake(8, 219, 80, 27)
+                              bg:[UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.45]
                               fg:UIColor.whiteColor sel:@selector(onToggleXRay)];
     [panel addSubview:self.xrayBtn];
 
-    self.symModeBtn = [self makeBtn:@"Sym:30" frame:CGRectMake(70, 282, 62, 26)
-                                 bg:[UIColor colorWithRed:0.54 green:0.71 blue:0.98 alpha:0.35]
-                                 fg:UIColor.whiteColor sel:@selector(onCycleSymId)];
-    [panel addSubview:self.symModeBtn];
+    [panel addSubview:[self makeBtn:@"Về 0" frame:CGRectMake(92, 219, 76, 27)
+                                 bg:darkBtn fg:UIColor.whiteColor sel:@selector(onReset0)]];
 
-    self.syncBtn = [self makeBtn:@"Doc:OFF" frame:CGRectMake(136, 282, 78, 26)
-                              bg:[UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:0.35]
-                              fg:UIColor.whiteColor sel:@selector(onTapSyncBtn)];
-    [panel addSubview:self.syncBtn];
-
-    [panel addSubview:[self makeBtn:@"Xóa" frame:CGRectMake(218, 282, 56, 26)
-                                 bg:[UIColor colorWithRed:0.95 green:0.35 blue:0.35 alpha:0.35]
-                                 fg:UIColor.whiteColor sel:@selector(onClearHistory)]];
+    self.updateBtn = [self makeBtn:@"↻ Update" frame:CGRectMake(172, 219, 98, 27)
+                                bg:[UIColor colorWithRed:0.22 green:0.72 blue:0.48 alpha:0.75]
+                                fg:UIColor.whiteColor sel:@selector(onTapUpdateBtn)];
+    [panel addSubview:self.updateBtn];
 
     self.panelView = panel;
-
-    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(160, 500, 44, 44)];
-    dot.backgroundColor = [UIColor colorWithRed:1.0 green:0.35 blue:0.20 alpha:0.80];
-    dot.layer.cornerRadius = 22;
-    dot.layer.borderWidth = 2.0;
-    dot.layer.borderColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.20 alpha:0.90].CGColor;
-    UILabel *cross = [[UILabel alloc] initWithFrame:dot.bounds];
-    cross.text = @"🎯";
-    cross.font = [UIFont systemFontOfSize:20];
-    cross.textAlignment = NSTextAlignmentCenter;
-    [dot addSubview:cross];
-    [dot addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleTargetPan:)]];
-    dot.userInteractionEnabled = NO;
-    dot.hidden = YES;
-    dot.alpha = 0.0;
-    self.targetDot = dot;
 
     UIButton *bubble = [UIButton buttonWithType:UIButtonTypeSystem];
     bubble.frame = CGRectMake(14, 54, 54, 54);
@@ -1476,7 +1580,7 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     bubble.hidden = YES;
     self.miniBubble = bubble;
 
-    UIView *xp = [[UIView alloc] initWithFrame:CGRectMake(302, 54, 214, 248)];
+    UIView *xp = [[UIView alloc] initWithFrame:CGRectMake(298, 54, 214, 248)];
     xp.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.93];
     xp.layer.cornerRadius = 14;
     xp.layer.borderWidth = 1.5;
@@ -1514,27 +1618,34 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     [self refreshUI];
 }
 
+- (void)checkAccountSwitch {
+    NSString *detected = [self resolveCurrentAccountId];
+    if (detected.length == 0 || [detected isEqualToString:self.accountId]) return;
+
+    [self saveAccountState];
+    self.accountId = detected;
+    self.accountDisplayName = [self shortAccountLabel:detected];
+    [self loadAccountState];
+    self.lastReelText = [NSString stringWithFormat:@"Đổi acc → %@ (đang tải Sheets...)", self.accountDisplayName];
+    [self refreshUI];
+    if ([self hasValidWebhook]) {
+        [self pullFromSheetsForce:YES];
+    }
+}
+
 - (void)ensureAttached {
     UIWindow *win = [self activeWindow];
     if (!win) return;
     if (!self.panelView) [self setupUI];
     if (self.panelView.superview != win) {
-        [win addSubview:self.targetDot];
         [win addSubview:self.panelView];
         [win addSubview:self.miniBubble];
         [win addSubview:self.xrayPanel];
-        if (!self.targetSavedOnce) {
-            self.targetX = win.bounds.size.width * 0.5;
-            self.targetY = win.bounds.size.height * 0.855;
-        }
-        self.targetDot.center = CGPointMake(self.targetX, self.targetY);
-        self.targetDot.hidden = !self.aimEditMode;
-        self.targetDot.alpha = self.aimEditMode ? 1.0 : 0.0;
     }
-    [win bringSubviewToFront:self.targetDot];
     [win bringSubviewToFront:self.panelView];
     [win bringSubviewToFront:self.miniBubble];
     [win bringSubviewToFront:self.xrayPanel];
+    [self checkAccountSwitch];
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)gr {
@@ -1549,24 +1660,17 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     [gr setTranslation:CGPointZero inView:v.superview];
 }
 
-- (void)handleTargetPan:(UIPanGestureRecognizer *)gr {
-    UIView *v = gr.view;
-    if (!v || !v.superview) return;
-    CGPoint t = [gr translationInView:v.superview];
-    CGPoint c = CGPointMake(v.center.x + t.x, v.center.y + t.y);
-    CGRect bounds = v.superview.bounds;
-    c.x = MAX(22, MIN(bounds.size.width - 22, c.x));
-    c.y = MAX(22, MIN(bounds.size.height - 22, c.y));
-    v.center = c;
-    self.targetX = c.x;
-    self.targetY = c.y;
-    self.targetSavedOnce = YES;
-    [gr setTranslation:CGPointZero inView:v.superview];
-    if (gr.state == UIGestureRecognizerStateEnded) {
-        [self saveState];
-        self.lastReelText = [NSString stringWithFormat:@"Đã lưu tâm (%.0f, %.0f) — Bấm Khóa để ẩn!", self.targetX, self.targetY];
-        [self refreshUI];
-    }
+- (void)onTapAccountHeader {
+    [self saveAccountState];
+    self.manualAccOverride = (self.manualAccOverride + 1) % 3;
+    [self saveGlobalSettings];
+    self.accountId = [self resolveCurrentAccountId];
+    self.accountDisplayName = [self shortAccountLabel:self.accountId];
+    [self loadAccountState];
+    NSString *modeTxt = (self.manualAccOverride == 0) ? @"Tự nhận FB" : (self.manualAccOverride == 1 ? @"Ép Acc chính" : @"Ép Acc phụ");
+    self.lastReelText = [NSString stringWithFormat:@"Chế độ Acc: %@ (%@)", modeTxt, self.accountDisplayName];
+    [self refreshUI];
+    if ([self hasValidWebhook]) [self pullFromSheetsForce:YES];
 }
 
 - (void)onCycleAutoStopMode {
@@ -1574,62 +1678,51 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     if (self.autoStopMode == 2) self.autoStopMode = 1;
     else if (self.autoStopMode == 1) self.autoStopMode = 0;
     else self.autoStopMode = 2;
-
-    if (self.autoStopMode == 2) self.lastReelText = @"Auto-Stop AI: Dừng cả 3 Sym + Chốt 1v Lẻ/Đôi!";
-    else if (self.autoStopMode == 1) self.lastReelText = @"Auto-Stop AI: Chỉ dừng khi săn 3 Sym!";
-    else self.lastReelText = @"Auto-Stop AI: Đã TẮT (nút Nổ 3 Sym vẫn chạy riêng).";
-    [self saveState];
+    self.lastReelText = (self.autoStopMode == 2) ? @"Phanh AI: Dừng cả Mục tiêu + Lẻ/Đôi!" :
+                        (self.autoStopMode == 1) ? @"Phanh AI: Chỉ dừng khi săn 3 hình mục tiêu!" :
+                                                   @"Phanh AI: TẮT (nút Nổ→Dừng vẫn chạy riêng).";
+    [self saveGlobalSettings];
     [self refreshUI];
 }
 
-- (void)onToggleStopAfter3Sym {
+- (void)onToggleStopAfterTarget {
     std::lock_guard<std::recursive_mutex> lk(_stateMutex);
-    self.stopAfter3SymHit = !self.stopAfter3SymHit;
-    self.lastReelText = self.stopAfter3SymHit
-        ? @"BẬT: Vừa nổ 3 Sym xong là tự phanh dừng ngay!"
-        : @"TẮT: Nổ 3 Sym xong vẫn chạy Auto tiếp.";
-    [self saveState];
+    self.stopAfterTarget = !self.stopAfterTarget;
+    self.lastReelText = self.stopAfterTarget
+        ? @"BẬT: Vừa ăn mục tiêu xong là tự phanh dừng ngay!"
+        : @"TẮT: Ăn xong vẫn chạy Auto tiếp.";
+    [self saveGlobalSettings];
     [self refreshUI];
 }
 
-- (void)onToggleBrakeMode {
-    std::lock_guard<std::recursive_mutex> lk(_stateMutex);
-    self.useRamBrake = !self.useRamBrake;
-    self.lastReelText = self.useRamBrake
-        ? @"Chế độ: Phanh RAM <2ms (chuẩn tốc độ x100)!"
-        : @"Chế độ: Chạm ảo dự phòng (dùng cho speed thấp)!";
-    [self saveState];
-    [self refreshUI];
-}
-
-- (void)onToggleAimMode {
-    self.aimEditMode = !self.aimEditMode;
-    self.targetDot.userInteractionEnabled = self.aimEditMode;
-    self.targetDot.hidden = !self.aimEditMode;
-    self.targetDot.alpha = self.aimEditMode ? 1.0 : 0.0;
-    if (!self.aimEditMode) {
-        [self saveState];
-        self.lastReelText = @"Đã khóa & ẩn hẳn tâm ngắm!";
-    } else {
-        self.targetDot.center = CGPointMake(self.targetX, self.targetY);
-        self.lastReelText = @"Kéo 🎯 vào giữa nút QUAY rồi bấm Khóa!";
+- (void)onCycleTargetMode {
+    [self saveAccountState];
+    {
+        std::lock_guard<std::recursive_mutex> lk(_stateMutex);
+        self.targetMode = (self.targetMode + 1) % 4;
     }
+    [self saveGlobalSettings];
+    [self loadAccountState];
+    NSString *lbl = (self.targetMode == 0) ? @"Sym tự động" : (self.targetMode == 1 ? @"3 Heo" : (self.targetMode == 2 ? @"3 Búa" : @"Heo + Búa"));
+    self.lastReelText = [NSString stringWithFormat:@"Đã đổi sự kiện ăn: %@", lbl];
     [self refreshUI];
+    if ([self hasValidWebhook]) [self pullFromSheetsForce:NO];
 }
 
-- (void)onTestBrake {
-    if (self.useRamBrake) {
-        uintptr_t inst = cm_get_slot_manager_instance();
-        int32_t oldSt = -1, newSt = -1;
-        BOOL ok = [self ramBrakeAutoSpin:inst oldStateOut:&oldSt newStateOut:&newSt];
-        self.lastReelText = ok
-            ? [NSString stringWithFormat:@"RAM Phanh OK! (Btn: %d → %d)", oldSt, newSt]
-            : [NSString stringWithFormat:@"RAM Test: Btn=%d (Idle=%d)", oldSt, newSt];
-    } else {
-        self.lastReelText = @"Đã bắn thử chạm ảo!";
-        [self fireVirtualTapAtSavedTargetNow];
+- (void)onTapUpdateBtn {
+    NSString *clip = [[UIPasteboard generalPasteboard].string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (clip && [clip hasPrefix:@"https://script.google.com/macros/s/"]) {
+        self.webhookURL = clip;
+        [self saveGlobalSettings];
     }
-    [self refreshUI];
+    if ([self hasValidWebhook]) {
+        self.lastReelText = @"Đang kiểm tra Update Brain + Sync Sheets...";
+        [self refreshUI];
+        [self pullFromSheetsForce:YES];
+    } else {
+        self.lastReelText = @"Copy link Apps Script rồi bấm Update!";
+        [self refreshUI];
+    }
 }
 
 - (void)onMinimize {
@@ -1657,11 +1750,12 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     if (self.isScanningXRay) return;
     self.isScanningXRay = YES;
     uintptr_t cached = forceFullScan ? 0 : self.cachedHIModelAddr;
+    uintptr_t hiRVA = _cfg.hiddenItemsTypeInfoRVA;
     if (cached == 0) self.xrayStatusLabel.text = @"Đang dò bản đồ Đào Ô...";
 
     __weak CMCounterHUD *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        XRayBoardInfo found = cm_find_xray_board_safe(cached);
+        XRayBoardInfo found = cm_find_xray_board_safe(cached, hiRVA);
         dispatch_async(dispatch_get_main_queue(), ^{
             CMCounterHUD *strongSelf = weakSelf;
             if (!strongSelf) return;
@@ -1679,22 +1773,13 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     self.xrayPanel.hidden = !self.xrayVisible;
     self.xrayBtn.backgroundColor = self.xrayVisible
         ? [UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.85]
-        : [UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.35];
+        : [UIColor colorWithRed:0.98 green:0.65 blue:0.20 alpha:0.45];
     if (self.xrayVisible) [self triggerXRayScanForce:NO];
 }
 
 - (void)onXRayForceScan { _lastXRaySig = nil; [self triggerXRayScanForce:YES]; }
 - (void)onXRayFlip { self.xrayFlipY = !self.xrayFlipY; _lastXRaySig = nil; [self renderXRayGrid]; }
 - (void)onXRayRotate { self.xraySwapOrient = !self.xraySwapOrient; _lastXRaySig = nil; [self renderXRayGrid]; }
-
-- (void)onPlus {
-    { std::lock_guard<std::recursive_mutex> lk(_stateMutex); self.currentSpin += 1; }
-    [self saveState]; [self refreshUI];
-}
-- (void)onMinus {
-    { std::lock_guard<std::recursive_mutex> lk(_stateMutex); self.currentSpin = MAX(0, self.currentSpin - 1); }
-    [self saveState]; [self refreshUI];
-}
 
 - (void)resetCycleCounters {
     std::lock_guard<std::recursive_mutex> lk(_stateMutex);
@@ -1703,7 +1788,7 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     self.attackCount = 0;
     self.tripleSpinCount = 0;
     self.tripleShieldCount = 0;
-    self.sym12CountCycle = 0;
+    self.partialCountCycle = 0;
     self.symAfterTripleCycle = 0;
     self.lastSpinTripleType = 0;
     self.dryStreak = 0;
@@ -1728,88 +1813,17 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         [self resetCycleCounters];
         [self.currentCycleLogs removeAllObjects];
     }
-    [self saveState];
+    [self saveAccountState];
     [self refreshUI];
 }
 
-- (void)onManual3Sym {
-    NSDictionary *payload = nil;
-    NSString *hitMsg = nil;
-    {
-        std::lock_guard<std::recursive_mutex> lk(_stateMutex);
-        AIFeatureInput fin = [self currentFeatureInputForSpin:self.currentSpin];
-        V83Decision curPred = cm_evaluate_v83(_ai3, _ai12, fin, self.sniperState, self.sniperShotNo, self.cooldownLeft);
-        int logSt = (curPred.status >= 0 && curPred.status < 4) ? curPred.status : 1;
-        [self learnOnlineOn3SymHit];
-        payload = [self finalize3SymHitLockedWithSource:@"Manual" statusAtHit:logSt stopped:NO outMsg:&hitMsg];
-    }
-    if (payload && hitMsg) [self pushPayloadToGoogleDocs:payload statusPrefix:hitMsg];
-    [self saveState];
-    [self refreshUI];
-}
-
-- (void)onCycleSymId {
-    {
-        std::lock_guard<std::recursive_mutex> lk(_stateMutex);
-        if (self.targetSymId == 30) self.targetSymId = 20;
-        else if (self.targetSymId == 20) self.targetSymId = 50;
-        else self.targetSymId = 30;
-    }
-    [self saveState];
-    [self refreshUI];
-}
-
-- (void)onTapSyncBtn {
-    NSString *clip = [[UIPasteboard generalPasteboard].string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (clip && [clip hasPrefix:@"https://script.google.com/macros/s/"]) {
-        self.webhookURL = clip;
-        [self saveState];
-        [self pullHistoryFromGoogleSheetsForce:YES];
-        [self refreshUI];
-        return;
-    }
-    if ([self hasValidWebhook]) {
-        self.lastReelText = @"Đang huấn luyện lại AI từ Sheets...";
-        [self refreshUI];
-        [self pullHistoryFromGoogleSheetsForce:YES];
-    } else {
-        self.lastReelText = @"Copy link Apps Script rồi bấm nút Doc!";
-        [self refreshUI];
-    }
-}
-
-- (void)onClearHistory {
-    {
-        std::lock_guard<std::recursive_mutex> lk(_stateMutex);
-        _history3Sym.clear();
-        _symGaps.clear();
-        for (int i = 0; i < 4; i++) { _spinsInState[i] = 0; _hitsInState[i] = 0; }
-        _ai3.reset(0.025);
-        _ai12.reset(0.22);
-        self.emaCycle = 85.0;
-        self.lastHitTrigger = 0;
-        self.consecTripleHits = 0;
-        self.trashHitsSinceShape = 0;
-        self.avgTrashBeforeShape = 2.5;
-        self.trashRunCount = 0;
-        [self.csvRows removeAllObjects];
-        [self.currentCycleLogs removeAllObjects];
-        self.totalPostTripleOpps = 0;
-        self.totalPostTripleSymHits = 0;
-        [self resetCycleCounters];
-        self.lastReelText = @"Đã xóa AI trên máy (bấm Doc để học lại từ Sheets).";
-    }
-    [self saveState];
-    [self refreshUI];
-}
-
-- (void)learnOnlineOn3SymHit {
+- (void)learnOnlineOnTargetHit {
     for (const auto &ps : _pending3) {
         cm_ai_online_update(_ai3, ps.x, 1.0, 0.024, 0.004);
     }
     BOOL isShapeHit = (self.spinsSinceTriple == 1);
     if (isShapeHit) {
-        if (!_history3Sym.empty() && self.trashHitsSinceShape > 0) {
+        if (!_historyHits.empty() && self.trashHitsSinceShape > 0) {
             double total = self.avgTrashBeforeShape * self.trashRunCount + (double)self.trashHitsSinceShape;
             self.trashRunCount += 1;
             self.avgTrashBeforeShape = std::max(1.0, total / self.trashRunCount);
@@ -1823,12 +1837,12 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         self.lastHitTrigger = 3;
     }
     int sp = MAX(1, self.currentSpin);
-    self.emaCycle = (_history3Sym.empty()) ? (double)sp : (0.85 * self.emaCycle + 0.15 * (double)sp);
+    self.emaCycle = (_historyHits.empty()) ? (double)sp : (0.85 * self.emaCycle + 0.15 * (double)sp);
 }
 
-- (NSDictionary *)finalize3SymHitLockedWithSource:(NSString *)source statusAtHit:(int)stAtHit stopped:(BOOL)didStop outMsg:(NSString **)outMsg {
+- (NSDictionary *)finalizeTargetHitLockedWithStatus:(int)stAtHit stopped:(BOOL)didStop outMsg:(NSString **)outMsg {
     int spins = MAX(1, self.currentSpin);
-    int prevCyc = _history3Sym.empty() ? 0 : _history3Sym.back();
+    int prevCyc = _historyHits.empty() ? 0 : _historyHits.back();
     double avgGap = 0.0;
     if (!_symGaps.empty()) {
         for (int g : _symGaps) avgGap += g;
@@ -1837,20 +1851,21 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
 
     if (stAtHit >= 0 && stAtHit < 4) _hitsInState[stAtHit] += 1;
 
-    _history3Sym.push_back(spins);
-    NSUInteger cycNo = _history3Sym.size();
+    _historyHits.push_back(spins);
+    NSUInteger cycNo = _historyHits.size();
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
     NSString *ts = [df stringFromDate:[NSDate date]];
+    NSString *src = (self.targetMode == 0) ? @"Auto" : [NSString stringWithFormat:@"Auto-%@", [self targetTag].uppercaseString];
     NSString *row = [NSString stringWithFormat:@"%@,%@,%lu,%d,%d,%d,%d,%d,%d,%d,%.2f,%d,%d,%@",
-                     ts, self.accountTag, (unsigned long)cycNo, spins,
+                     ts, self.accountId, (unsigned long)cycNo, spins,
                      self.raidCount, self.attackCount, self.tripleSpinCount, self.tripleShieldCount,
-                     self.sym12CountCycle, self.symAfterTripleCycle, avgGap, prevCyc, stAtHit, source];
-    [self.csvRows addObject:row];
+                     self.partialCountCycle, self.symAfterTripleCycle, avgGap, prevCyc, stAtHit, src];
 
     NSArray<NSString *> *logsSnapshot = [self.currentCycleLogs copy];
-    NSString *hitMsg = [NSString stringWithFormat:@"NỔ 3 SYM (%dv • %@)%@",
-                        spins,
+    NSString *tLbl = (self.targetMode == 0) ? @"3 SYM" : (self.targetMode == 1 ? @"3 HEO" : (self.targetMode == 2 ? @"3 BÚA" : @"HEO/BÚA"));
+    NSString *hitMsg = [NSString stringWithFormat:@"NỔ %@ (%dv • %@)%@",
+                        tLbl, spins,
                         self.lastHitTrigger == 1 ? @"SAU 3 HÌNH" : @"SAU RÁC",
                         didStop ? @" • ĐÃ DỪNG!" : @""];
     if (outMsg) *outMsg = hitMsg;
@@ -1858,13 +1873,12 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     NSMutableDictionary *payload = nil;
     if ([self hasValidWebhook]) {
         payload = [NSMutableDictionary dictionary];
-        payload[@"account"] = self.accountTag;
+        payload[@"account"] = self.accountId;
+        payload[@"target"] = [self targetTag];
         payload[@"cycle_no"] = @(cycNo);
         payload[@"cycle_row"] = row;
         payload[@"spin_logs"] = logsSnapshot;
-        if (cycNo % 5 == 0) {
-            payload[@"summary"] = [self buildSummaryText];
-        }
+        if (cycNo % 5 == 0) payload[@"summary"] = [self buildSummaryText];
     }
 
     self.lastReelText = hitMsg;
@@ -1882,15 +1896,10 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         return;
     }
 
-    int W = _xrayBoard.gridW;
-    int H = _xrayBoard.gridH;
+    int W = _xrayBoard.gridW, H = _xrayBoard.gridH;
     NSMutableString *sig = [NSMutableString stringWithFormat:@"%dx%d|%d|%d|", W, H, self.xrayFlipY, self.xraySwapOrient];
-    for (const auto &it : _xrayBoard.items) {
-        [sig appendFormat:@"%d,%d,%d,%d,%d,%d;", it.x, it.y, it.w, it.h, it.orientation, it.state];
-    }
-    for (const auto &c : _xrayBoard.cells) {
-        [sig appendFormat:@"%d,%d,%d;", c.x, c.y, c.state];
-    }
+    for (const auto &it : _xrayBoard.items) [sig appendFormat:@"%d,%d,%d,%d,%d,%d;", it.x, it.y, it.w, it.h, it.orientation, it.state];
+    for (const auto &c : _xrayBoard.cells) [sig appendFormat:@"%d,%d,%d;", c.x, c.y, c.state];
     if ([sig isEqualToString:_lastXRaySig]) return;
     _lastXRaySig = sig;
 
@@ -1898,9 +1907,7 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
 
     std::vector<int> itemMap(W * H, 0);
     std::vector<int> cellState(W * H, 0);
-    for (const auto &c : _xrayBoard.cells) {
-        if (c.x >= 0 && c.x < W && c.y >= 0 && c.y < H) cellState[c.y * W + c.x] = c.state;
-    }
+    for (const auto &c : _xrayBoard.cells) if (c.x >= 0 && c.x < W && c.y >= 0 && c.y < H) cellState[c.y * W + c.x] = c.state;
 
     int itemId = 1;
     for (const auto &it : _xrayBoard.items) {
@@ -1908,14 +1915,11 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         BOOL shouldSwap = (it.orientation == 1 || it.orientation == 3);
         if (self.xraySwapOrient) shouldSwap = !shouldSwap;
         if (shouldSwap) std::swap(sw, sh);
-
-        for (int dx = 0; dx < sw; dx++) {
+        for (int dx = 0; dx < sw; dx++)
             for (int dy = 0; dy < sh; dy++) {
-                int gx = it.x + dx;
-                int gy = it.y + dy;
+                int gx = it.x + dx, gy = it.y + dy;
                 if (gx >= 0 && gx < W && gy >= 0 && gy < H) itemMap[gy * W + gx] = itemId;
             }
-        }
         itemId++;
     }
 
@@ -1929,9 +1933,7 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     for (int gy = 0; gy < H; gy++) {
         int drawRow = self.xrayFlipY ? (H - 1 - gy) : gy;
         for (int gx = 0; gx < W; gx++) {
-            int idx = gy * W + gx;
-            int idVal = itemMap[idx];
-            int st = cellState[idx];
+            int idx = gy * W + gx, idVal = itemMap[idx], st = cellState[idx];
             UILabel *tile = [[UILabel alloc] initWithFrame:CGRectMake(
                 startX + gx * (cellSz + gap), startY + drawRow * (cellSz + gap), cellSz, cellSz
             )];
@@ -1939,7 +1941,6 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
             tile.font = [UIFont boldSystemFontOfSize:MAX(8, cellSz * 0.42)];
             tile.layer.cornerRadius = 4;
             tile.clipsToBounds = YES;
-
             if (idVal > 0 && st == 0) {
                 tile.backgroundColor = [UIColor colorWithRed:1.0 green:0.55 blue:0.12 alpha:0.95];
                 tile.textColor = UIColor.blackColor;
@@ -1961,30 +1962,32 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
 
 - (void)refreshUI {
     std::lock_guard<std::recursive_mutex> lk(_stateMutex);
-    AIFeatureInput fin = [self currentFeatureInputForSpin:self.currentSpin + 1];
-    V83Decision pred = cm_evaluate_v83(_ai3, _ai12, fin, self.sniperState, self.sniperShotNo, self.cooldownLeft);
+    NSDictionary *pred = [self evaluateBrainLockedForSpin:self.currentSpin + 1];
+
+    int st = [pred[@"status"] intValue];
+    BOOL stop12 = [pred[@"stop12_1shot"] boolValue];
+    BOOL warn12 = [pred[@"warn12_12shot"] boolValue];
+    NSString *badge = pred[@"cmd3Text"] ?: @"🟢 AUTO x1 — AI ĐANG DÒ";
 
     UIColor *bgColor, *accentColor, *fgColor;
-    NSString *badge = pred.cmd3Text;
-
     if (!self.hookedOnce) {
         bgColor     = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.93];
         accentColor = [UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:1.0];
         fgColor     = [UIColor colorWithRed:0.82 green:0.85 blue:0.96 alpha:1.0];
         badge       = @"ĐANG KẾT NỐI GAME...";
-    } else if (pred.status == 2) {
+    } else if (st == 2) {
         bgColor     = [UIColor colorWithRed:0.46 green:0.06 blue:0.10 alpha:0.95];
         accentColor = [UIColor colorWithRed:1.00 green:0.45 blue:0.52 alpha:1.0];
         fgColor     = [UIColor colorWithRed:1.00 green:0.92 blue:0.94 alpha:1.0];
-    } else if (pred.status == 4) {
+    } else if (st == 4) {
         bgColor     = [UIColor colorWithRed:0.48 green:0.20 blue:0.04 alpha:0.95];
         accentColor = [UIColor colorWithRed:1.00 green:0.78 blue:0.25 alpha:1.0];
         fgColor     = [UIColor colorWithRed:1.00 green:0.95 blue:0.86 alpha:1.0];
-    } else if (pred.status == 1) {
+    } else if (st == 1) {
         bgColor     = [UIColor colorWithRed:0.34 green:0.24 blue:0.06 alpha:0.95];
         accentColor = [UIColor colorWithRed:0.99 green:0.88 blue:0.50 alpha:1.0];
         fgColor     = [UIColor colorWithRed:1.00 green:0.95 blue:0.84 alpha:1.0];
-    } else if (pred.status == 3) {
+    } else if (st == 3) {
         bgColor     = [UIColor colorWithRed:0.24 green:0.09 blue:0.35 alpha:0.95];
         accentColor = [UIColor colorWithRed:0.86 green:0.66 blue:1.00 alpha:1.0];
         fgColor     = [UIColor colorWithRed:0.94 green:0.88 blue:1.00 alpha:1.0];
@@ -2001,26 +2004,27 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     self.badgeLabel.text = badge;
     self.badgeLabel.textColor = accentColor;
 
-    if (pred.drifting) {
-        self.tierLabel.text = [NSString stringWithFormat:@"🔄 AI ĐỔI LUẬT (%d mẫu • Btn:%d)", _ai3.trainSteps, self.liveBtnState];
+    NSString *accTag = self.accountDisplayName ?: [self shortAccountLabel:self.accountId];
+    if (_ai3.isDrifting()) {
+        self.tierLabel.text = [NSString stringWithFormat:@"🔄 [%@] AI ĐỔI LUẬT (%d • B:%@)", accTag, _ai3.trainSteps, self.brainVersion];
         self.tierLabel.textColor = [UIColor colorWithRed:1.0 green:0.78 blue:0.30 alpha:1.0];
     } else {
-        self.tierLabel.text = [NSString stringWithFormat:@"v8.4 PHANH RAM 500Hz (%d mẫu • Btn:%d)", _ai3.trainSteps, self.liveBtnState];
+        self.tierLabel.text = [NSString stringWithFormat:@"v9 [%@] • %d mẫu • B:%@", accTag, _ai3.trainSteps, self.brainVersion];
         self.tierLabel.textColor = [UIColor colorWithRed:0.62 green:0.86 blue:1.0 alpha:1.0];
     }
 
     self.spinLabel.text = [NSString stringWithFormat:@"%d", self.currentSpin];
     self.spinLabel.textColor = accentColor;
 
-    self.ruleLabel.text = pred.cycleRuleText;
-    self.statLabel.text = pred.statText;
+    self.ruleLabel.text = pred[@"cycleRuleText"] ?: @"";
+    self.statLabel.text = pred[@"statText"] ?: @"";
     self.statLabel.textColor = fgColor;
 
-    self.cmd12Label.text = pred.cmd12Text;
-    if (self.sniperState == 3 || pred.stop12_1shot) {
+    self.cmd12Label.text = pred[@"cmd12Text"] ?: @"";
+    if (self.sniperState == 3 || stop12) {
         self.cmd12Label.backgroundColor = [UIColor colorWithRed:1.00 green:0.48 blue:0.10 alpha:0.95];
         self.cmd12Label.textColor = UIColor.blackColor;
-    } else if (pred.warn12_12shot) {
+    } else if (warn12) {
         self.cmd12Label.backgroundColor = [UIColor colorWithRed:0.98 green:0.78 blue:0.18 alpha:0.90];
         self.cmd12Label.textColor = UIColor.blackColor;
     } else {
@@ -2034,11 +2038,11 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
     int redHits  = _hitsInState[2];
     if (totHits > 0 && totSpins > 0) {
         double lift = (redSpins > 0) ? (((double)redHits / redSpins) / ((double)totHits / totSpins)) : 0.0;
-        self.scoreLabel.text = [NSString stringWithFormat:@"Kèo 3S Đỏ: %d/%d nổ (Lift %.1fx) | %zu CK",
-                                redHits, totHits, lift, _history3Sym.size()];
+        self.scoreLabel.text = [NSString stringWithFormat:@"Đỏ: %d/%d nổ (Lift %.1fx) | %zu CK • TB:%.0f",
+                                redHits, totHits, lift, _historyHits.size(), self.emaCycle];
     } else {
         self.scoreLabel.text = [NSString stringWithFormat:@"Đã ghi %zu chu kỳ | TB: %.0f vòng",
-                                _history3Sym.size(), self.emaCycle];
+                                _historyHits.size(), self.emaCycle];
     }
     self.scoreLabel.textColor = fgColor;
 
@@ -2058,313 +2062,297 @@ static V83Decision cm_evaluate_v83(const OnlineAIModel &ai3,
         self.autoStopBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
     }
 
-    if (self.stopAfter3SymHit) {
-        [self.stopOn3SymBtn setTitle:@"🛑 Nổ 3 Sym → Tự dừng: ON" forState:UIControlStateNormal];
+    if (self.stopAfterTarget) {
+        [self.stopOn3SymBtn setTitle:@"Nổ→Dừng:ON" forState:UIControlStateNormal];
         self.stopOn3SymBtn.backgroundColor = [UIColor colorWithRed:0.92 green:0.26 blue:0.46 alpha:0.85];
     } else {
-        [self.stopOn3SymBtn setTitle:@"🛑 Nổ 3 Sym → Tự dừng: OFF" forState:UIControlStateNormal];
-        self.stopOn3SymBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        [self.stopOn3SymBtn setTitle:@"Nổ→Dừng:OFF" forState:UIControlStateNormal];
+        self.stopOn3SymBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
     }
 
-    [self.brakeModeBtn setTitle:(self.useRamBrake ? @"Phanh:RAM" : @"Phanh:Chạm") forState:UIControlStateNormal];
-    self.brakeModeBtn.backgroundColor = self.useRamBrake
-        ? [UIColor colorWithRed:0.20 green:0.72 blue:0.55 alpha:0.80]
-        : [UIColor colorWithRed:0.55 green:0.55 blue:0.85 alpha:0.70];
-
-    [self.aimBtn setTitle:(self.aimEditMode ? @"🎯 Khóa" : @"🎯 Tâm") forState:UIControlStateNormal];
-    self.aimBtn.backgroundColor = self.aimEditMode
-        ? [UIColor colorWithRed:0.20 green:0.80 blue:0.40 alpha:0.85]
-        : [UIColor colorWithRed:0.98 green:0.62 blue:0.15 alpha:0.55];
-
-    [self.symModeBtn setTitle:[NSString stringWithFormat:@"Sym:%d", self.targetSymId] forState:UIControlStateNormal];
-
-    BOOL synced = [self hasValidWebhook];
-    [self.syncBtn setTitle:(synced ? @"Doc:ON" : @"Doc:OFF") forState:UIControlStateNormal];
-    self.syncBtn.backgroundColor = synced
-        ? [UIColor colorWithRed:0.25 green:0.75 blue:0.45 alpha:0.65]
-        : [UIColor colorWithRed:0.65 green:0.89 blue:0.63 alpha:0.25];
+    NSString *tBtnTitle = (self.targetMode == 0) ? [NSString stringWithFormat:@"Ăn:Sym(%d)", self.detectedSymId] :
+                          (self.targetMode == 1) ? @"Ăn:Heo" :
+                          (self.targetMode == 2) ? @"Ăn:Búa" : @"Ăn:H+B";
+    [self.targetModeBtn setTitle:tBtnTitle forState:UIControlStateNormal];
 }
 
-// ======================== VONG QUET BO NHO 500Hz (2ms) — PHANH TRUC TIEP ========================
+// ======================== VONG QUET BO NHO 500Hz (2ms) ========================
 - (void)pollMemoryOnce {
-    self.pollTickCount++;
+    @autoreleasepool {
+        self.pollTickCount++;
 
-    if (self.xrayVisible && self.cachedHIModelAddr != 0 && (self.pollTickCount % 250 == 0)) {
-        uintptr_t unityBase = cm_get_unity_base();
-        uintptr_t targetKlass = 0;
-        if (unityBase != 0 && cm_safe_read(unityBase + kHiddenItemsDataModelTypeInfoRVA, &targetKlass, 8)) {
-            XRayBoardInfo updated;
-            bool ended = false;
-            if (cm_read_xray_from_model(self.cachedHIModelAddr, targetKlass, updated, ended)) {
+        if (self.xrayVisible && self.cachedHIModelAddr != 0 && (self.pollTickCount % 250 == 0)) {
+            uintptr_t unityBase = cm_get_unity_base();
+            uintptr_t targetKlass = 0;
+            if (unityBase != 0 && cm_safe_read(unityBase + _cfg.hiddenItemsTypeInfoRVA, &targetKlass, 8)) {
+                XRayBoardInfo updated;
+                bool ended = false;
+                if (cm_read_xray_from_model(self.cachedHIModelAddr, targetKlass, updated, ended)) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        self->_xrayBoard = updated;
+                        [self renderXRayGrid];
+                    });
+                }
+            }
+        }
+
+        uintptr_t inst = cm_get_slot_manager_instance(_cfg.slotMgrTypeInfoRVA);
+        if (inst == 0) return;
+
+        if (self.ramBrakeHoldTicks > 0) {
+            self.ramBrakeHoldTicks -= 1;
+            [self ramBrakeAutoSpin:inst];
+        }
+
+        if (self.pollTickCount % 10 == 0) {
+            uint8_t isSpin = 1;
+            int32_t btnSt = -1;
+            if (cm_safe_read(inst + _cfg.offSpinning, &isSpin, 1) &&
+                cm_safe_read(inst + _cfg.offSpinBtnState, &btnSt, 4)) {
+                self.liveBtnState = btnSt;
+                if (isSpin == 0 && btnSt >= 0 && btnSt <= 5) {
+                    self.idleSpinBtnState = btnSt;
+                    self.hasIdleBtnState = YES;
+                }
+            }
+        }
+
+        uintptr_t resPtr = 0;
+        if (!cm_safe_read(inst + _cfg.offSlotResult, &resPtr, sizeof(resPtr))) return;
+
+        if (inst != self.lastInstance) {
+            self.lastInstance = inst;
+            self.lastResultPtr = resPtr;
+            if (!self.hookedOnce) {
+                self.hookedOnce = YES;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    self->_xrayBoard = updated;
-                    [self renderXRayGrid];
+                    [self checkAccountSwitch];
+                    self.lastReelText = [self hasValidWebhook]
+                        ? [NSString stringWithFormat:@"v9.0 [%@] — Đang kéo Brain & AI...", self.accountDisplayName]
+                        : [NSString stringWithFormat:@"v9.0 [%@] — Chưa gắn link Sheets", self.accountDisplayName];
+                    [self refreshUI];
+                    if ([self hasValidWebhook]) [self pullFromSheetsForce:NO];
                 });
             }
+            return;
         }
-    }
 
-    uintptr_t inst = cm_get_slot_manager_instance();
-    if (inst == 0) return;
+        if (resPtr == 0) { self.lastResultPtr = 0; return; }
+        if (resPtr == self.lastResultPtr) return;
 
-    // Giu phanh RAM trong khoang 30-60ms sau khi kich hoat de game o x100 khong kip tu bat lai Auto
-    if (self.ramBrakeHoldTicks > 0) {
-        self.ramBrakeHoldTicks -= 1;
-        [self ramBrakeAutoSpin:inst oldStateOut:NULL newStateOut:NULL];
-    }
+        uintptr_t symPtr = 0;
+        if (!cm_safe_read(resPtr + kOffset_SlotResult_Symbols, &symPtr, sizeof(symPtr)) || symPtr == 0) return;
 
-    if (self.pollTickCount % 10 == 0) {
-        uint8_t isSpin = 1;
-        int32_t btnSt = -1;
-        if (cm_safe_read(inst + kOffset_Spinning, &isSpin, 1) &&
-            cm_safe_read(inst + kOffset_SpinButtonState, &btnSt, 4)) {
-            self.liveBtnState = btnSt;
-            if (isSpin == 0 && btnSt >= 0 && btnSt <= 5) {
-                self.idleSpinBtnState = btnSt;
-                self.hasIdleBtnState = YES;
-            }
-        }
-    }
+        int32_t s1 = 0, s2 = 0, s3 = 0;
+        if (!cm_safe_read(symPtr + kOffset_Symbol1, &s1, sizeof(s1))) return;
+        if (!cm_safe_read(symPtr + kOffset_Symbol2, &s2, sizeof(s2))) return;
+        if (!cm_safe_read(symPtr + kOffset_Symbol3, &s3, sizeof(s3))) return;
+        if (s1 == 0 && s2 == 0 && s3 == 0) return;
 
-    uintptr_t resPtr = 0;
-    if (!cm_safe_read(inst + kOffset_CurrentSlotResult, &resPtr, sizeof(resPtr))) return;
-
-    if (inst != self.lastInstance) {
-        self.lastInstance = inst;
         self.lastResultPtr = resPtr;
-        if (!self.hookedOnce) {
-            self.hookedOnce = YES;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self.lastReelText = [self hasValidWebhook]
-                    ? [NSString stringWithFormat:@"v8.4 (%@) — Đang tải não AI...", self.accountTag]
-                    : [NSString stringWithFormat:@"v8.4 (%@) — Chưa gắn link Sheets", self.accountTag];
-                [self refreshUI];
-                if (!self.didInitialPull && [self hasValidWebhook]) {
-                    self.didInitialPull = YES;
-                    [self pullHistoryFromGoogleSheetsForce:NO];
-                }
-            });
-        }
-        return;
-    }
 
-    if (resPtr == 0) {
-        self.lastResultPtr = 0;
-        return;
-    }
-    if (resPtr == self.lastResultPtr) return;
+        NSDictionary *uploadPayload = nil;
+        NSString *uploadPrefix = nil;
+        BOOL needVirtualTap = NO;
 
-    uintptr_t symPtr = 0;
-    if (!cm_safe_read(resPtr + kOffset_SlotResult_Symbols, &symPtr, sizeof(symPtr)) || symPtr == 0) {
-        return;
-    }
+        {
+            std::lock_guard<std::recursive_mutex> lk(_stateMutex);
 
-    int32_t s1 = 0, s2 = 0, s3 = 0;
-    if (!cm_safe_read(symPtr + kOffset_Symbol1, &s1, sizeof(s1))) return;
-    if (!cm_safe_read(symPtr + kOffset_Symbol2, &s2, sizeof(s2))) return;
-    if (!cm_safe_read(symPtr + kOffset_Symbol3, &s3, sizeof(s3))) return;
+            NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
+            int dtSec = (self.lastSpinTimestamp > 0) ? (int)std::min(9999.0, std::max(0.0, nowTs - self.lastSpinTimestamp)) : 0;
+            self.lastSpinTimestamp = nowTs;
 
-    if (s1 == 0 && s2 == 0 && s3 == 0) return;
+            // Tu dong nhan ma hinh su kien Sym >= 20
+            if (self.targetMode == 0) {
+                if (s1 >= 20) self.detectedSymId = s1;
+                else if (s2 >= 20) self.detectedSymId = s2;
+                else if (s3 >= 20) self.detectedSymId = s3;
+            }
 
-    self.lastResultPtr = resPtr;
+            double preFeat[kFeatDim];
+            [self buildFeaturesLockedForSpin:self.currentSpin + 1 outVec:preFeat];
+            NSDictionary *prePred = [self evaluateBrainLockedForSpin:self.currentSpin + 1];
+            int rawSt = [prePred[@"status"] intValue];
+            int predSt = (rawSt >= 0 && rawSt < 4) ? rawSt : (rawSt == 4 ? 1 : 0);
+            double preP3 = [prePred[@"p3_2shot"] doubleValue];
+            _spinsInState[predSt] += 1;
 
-    NSDictionary *uploadPayload = nil;
-    NSString *uploadPrefix = nil;
-    BOOL needVirtualTap = NO;
+            self.currentSpin += 1;
+            if (self.stop12Cooldown > 0) self.stop12Cooldown -= 1;
 
-    {
-        std::lock_guard<std::recursive_mutex> lk(_stateMutex);
+            int32_t tSym = self.detectedSymId;
+            int nEvSym = (s1 == tSym ? 1 : 0) + (s2 == tSym ? 1 : 0) + (s3 == tSym ? 1 : 0);
+            int nHeo   = (s1 == 4 ? 1 : 0) + (s2 == 4 ? 1 : 0) + (s3 == 4 ? 1 : 0);
+            int nBua   = (s1 == 3 ? 1 : 0) + (s2 == 3 ? 1 : 0) + (s3 == 3 ? 1 : 0);
 
-        NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
-        int dtSec = 0;
-        if (self.lastSpinTimestamp > 0) {
-            dtSec = (int)std::min(9999.0, std::max(0.0, nowTs - self.lastSpinTimestamp));
-        }
-        self.lastSpinTimestamp = nowTs;
+            BOOL is3Pig    = (nHeo == 3);
+            BOOL is3Hammer = (nBua == 3);
+            BOOL is3Spin   = (s1 == 6 && s2 == 6 && s3 == 6);
+            BOOL is3Shield = (s1 == 5 && s2 == 5 && s3 == 5);
+            int curTripleType = is3Pig ? 1 : (is3Hammer ? 2 : (is3Spin ? 3 : (is3Shield ? 4 : 0)));
 
-        AIFeatureInput preFin = [self currentFeatureInputForSpin:self.currentSpin + 1];
-        double preFeat[kFeatDim];
-        cm_build_features_v83(preFin, preFeat);
+            // Xac dinh trung muc tieu tuy theo che do su kien (Sym / Heo / Bua / H+B)
+            int nTarget = 0;
+            if (self.targetMode == 0) {
+                nTarget = nEvSym;
+            } else if (self.targetMode == 1) {
+                nTarget = nHeo;
+            } else if (self.targetMode == 2) {
+                nTarget = nBua;
+            } else {
+                if (is3Pig || is3Hammer) nTarget = 3;
+                else if (nHeo == 2 || nBua == 2) nTarget = 2;
+                else nTarget = 0;
+            }
 
-        V83Decision prePred = cm_evaluate_v83(_ai3, _ai12, preFin, self.sniperState, self.sniperShotNo, self.cooldownLeft);
-        int predSt = (prePred.status >= 0 && prePred.status < 4) ? prePred.status : (prePred.status == 4 ? 1 : 0);
-        _spinsInState[predSt] += 1;
-
-        self.currentSpin += 1;
-        if (self.stop12Cooldown > 0) self.stop12Cooldown -= 1;
-
-        int32_t tSym = self.targetSymId;
-        int nSym = (s1 == tSym ? 1 : 0) + (s2 == tSym ? 1 : 0) + (s3 == tSym ? 1 : 0);
-        BOOL is3Pig    = (s1 == 4 && s2 == 4 && s3 == 4);
-        BOOL is3Hammer = (s1 == 3 && s2 == 3 && s3 == 3);
-        BOOL is3Spin   = (s1 == 6 && s2 == 6 && s3 == 6);
-        BOOL is3Shield = (s1 == 5 && s2 == 5 && s3 == 5);
-
-        int curTripleType = is3Pig ? 1 : (is3Hammer ? 2 : (is3Spin ? 3 : (is3Shield ? 4 : 0)));
-
-        if (self.lastSpinTripleType > 0) {
-            self.totalPostTripleOpps += 1;
-            if (nSym == 1 || nSym == 2) {
+            if (self.lastSpinTripleType > 0 && (nTarget == 1 || nTarget == 2)) {
                 self.symAfterTripleCycle += 1;
-                self.totalPostTripleSymHits += 1;
             }
-        }
-        self.lastSpinTripleType = curTripleType;
+            self.lastSpinTripleType = curTripleType;
 
-        int twoSym15 = [self sumVec:_twoSymWindow last:15];
-        if (self.currentCycleLogs.count < 300) {
-            NSString *slog = [NSString stringWithFormat:@"%d,%d,%d,%d,%d,%d,%d,%.0f,%d,%d",
-                              self.currentSpin, s1, s2, s3, nSym, curTripleType, predSt,
-                              prePred.p3_2shot * 100.0, twoSym15, dtSec];
-            [self.currentCycleLogs addObject:slog];
-        }
-
-        if (is3Pig)    self.raidCount += 1;
-        if (is3Hammer) self.attackCount += 1;
-        if (is3Spin)   self.tripleSpinCount += 1;
-        if (is3Shield) self.tripleShieldCount += 1;
-
-        PendingSample curSample;
-        std::memcpy(curSample.x, preFeat, sizeof(preFeat));
-        curSample.age = 0;
-
-        if (nSym == 3) {
-            // NUT RIENG: No 3 Sym xong -> Tu dong phanh dung ngay lap tuc!
-            BOOL didStopOn3Sym = NO;
-            if (self.stopAfter3SymHit) {
-                didStopOn3Sym = YES;
-                if (self.useRamBrake) {
-                    [self ramBrakeAutoSpin:inst oldStateOut:NULL newStateOut:NULL];
-                    self.ramBrakeHoldTicks = 30; // Giu phanh 60ms chong game tu bat lai Auto o x100
-                } else {
-                    needVirtualTap = YES;
-                }
-            }
-            _pending3.push_back(curSample);
-            [self learnOnlineOn3SymHit];
-            uploadPayload = [self finalize3SymHitLockedWithSource:@"Auto" statusAtHit:predSt stopped:didStopOn3Sym outMsg:&uploadPrefix];
-        } else {
-            for (const auto &ps : _pending12) {
-                cm_ai_online_update(_ai12, ps.x, (nSym == 1 || nSym == 2) ? 1.0 : 0.0, 0.022, 0.0025);
-            }
-            _pending12.clear();
-            _pending12.push_back(curSample);
-
-            _pending3.push_back(curSample);
-            for (auto &ps : _pending3) ps.age += 1;
-            while (!_pending3.empty() && _pending3.front().age >= 2) {
-                cm_ai_online_update(_ai3, _pending3.front().x, 0.0, 0.024, 0.004);
-                _pending3.erase(_pending3.begin());
+            int twoSym15 = [self sumVec:_twoSymWindow last:15];
+            if (self.currentCycleLogs.count < 300) {
+                NSString *slog = [NSString stringWithFormat:@"%d,%d,%d,%d,%d,%d,%d,%.0f,%d,%d",
+                                  self.currentSpin, s1, s2, s3, nTarget, curTripleType, predSt,
+                                  preP3 * 100.0, twoSym15, dtSec];
+                [self.currentCycleLogs addObject:slog];
             }
 
-            _twoSymWindow.push_back(nSym == 2 ? 1 : 0);
-            if (_twoSymWindow.size() > 20) _twoSymWindow.erase(_twoSymWindow.begin());
+            if (is3Pig)    self.raidCount += 1;
+            if (is3Hammer) self.attackCount += 1;
+            if (is3Spin)   self.tripleSpinCount += 1;
+            if (is3Shield) self.tripleShieldCount += 1;
 
-            _tripleWindow.push_back(curTripleType > 0 ? 1 : 0);
-            if (_tripleWindow.size() > 15) _tripleWindow.erase(_tripleWindow.begin());
+            PendingSample curSample;
+            std::memcpy(curSample.x, preFeat, sizeof(preFeat));
+            curSample.age = 0;
 
-            if (nSym == 1 || nSym == 2) {
-                self.sym12CountCycle += 1;
-                int gap = self.dryStreak + 1;
-                _symGaps.push_back(gap);
-                if (_symGaps.size() > 500) _symGaps.erase(_symGaps.begin());
-                self.dryStreak = 0;
-                self.trashStreak = 0;
-                self.spinsSince12Sym = 1;
-                if (self.spinsSinceTriple < 900) self.spinsSinceTriple += 1;
-            } else if (curTripleType > 0) {
-                self.dryStreak += 1;
-                self.trashStreak = 0;
-                self.spinsSinceTriple = 1;
-                self.lastTripleKind = curTripleType;
-                if (self.spinsSince12Sym < 900) self.spinsSince12Sym += 1;
-            } else {
-                self.dryStreak += 1;
-                self.trashStreak += 1;
-                if (self.spinsSinceTriple < 900) self.spinsSinceTriple += 1;
-                if (self.spinsSince12Sym < 900) self.spinsSince12Sym += 1;
-            }
-
-            AIFeatureInput nextFin = [self currentFeatureInputForSpin:self.currentSpin + 1];
-            V83Decision nextPred = cm_evaluate_v83(_ai3, _ai12, nextFin,
-                                                   self.sniperState, self.sniperShotNo, self.cooldownLeft);
-
-            BOOL shouldFireStop = NO;
-
-            if (self.sniperState == 1) {
-                if (self.sniperShotNo == 1 && (nSym == 2 || curTripleType > 0 || nextPred.lift3 >= 1.65)) {
-                    self.sniperShotNo = 2;
-                } else {
-                    self.sniperState = 2;
-                    self.cooldownLeft = 10;
-                    self.sniperShotNo = 0;
-                    self.autoStoppedThisBurst = NO;
-                }
-            } else if (self.sniperState == 3) {
-                self.sniperState = 0;
-                self.stop12Cooldown = 4;
-                self.autoStoppedThisBurst = NO;
-                if (nextPred.triggerSniper) {
-                    self.sniperState = 1;
-                    self.sniperShotNo = 1;
-                    if (self.autoStopMode >= 1) {
-                        self.autoStoppedThisBurst = YES;
-                        shouldFireStop = YES;
+            if (nTarget == 3) {
+                BOOL didStop = NO;
+                if (self.stopAfterTarget) {
+                    didStop = YES;
+                    if (_cfg.useRamBrake) {
+                        [self ramBrakeAutoSpin:inst];
+                        self.ramBrakeHoldTicks = _cfg.ramHoldTicks3Sym;
+                    } else {
+                        needVirtualTap = YES;
                     }
                 }
-            } else if (self.sniperState == 2) {
-                self.cooldownLeft -= 1;
-                if (self.cooldownLeft <= 0) {
+                _pending3.push_back(curSample);
+                [self learnOnlineOnTargetHit];
+                uploadPayload = [self finalizeTargetHitLockedWithStatus:predSt stopped:didStop outMsg:&uploadPrefix];
+            } else {
+                for (const auto &ps : _pending12) {
+                    cm_ai_online_update(_ai12, ps.x, (nTarget == 1 || nTarget == 2) ? 1.0 : 0.0, 0.022, 0.0025);
+                }
+                _pending12.clear();
+                _pending12.push_back(curSample);
+
+                _pending3.push_back(curSample);
+                for (auto &ps : _pending3) ps.age += 1;
+                while (!_pending3.empty() && _pending3.front().age >= 2) {
+                    cm_ai_online_update(_ai3, _pending3.front().x, 0.0, 0.024, 0.004);
+                    _pending3.erase(_pending3.begin());
+                }
+
+                _twoSymWindow.push_back(nTarget == 2 ? 1 : 0);
+                if (_twoSymWindow.size() > 20) _twoSymWindow.erase(_twoSymWindow.begin());
+
+                _tripleWindow.push_back(curTripleType > 0 ? 1 : 0);
+                if (_tripleWindow.size() > 15) _tripleWindow.erase(_tripleWindow.begin());
+
+                if (nTarget == 1 || nTarget == 2) {
+                    self.partialCountCycle += 1;
+                    _symGaps.push_back(self.dryStreak + 1);
+                    if (_symGaps.size() > 500) _symGaps.erase(_symGaps.begin());
+                    self.dryStreak = 0;
+                    self.trashStreak = 0;
+                    self.spinsSince12Sym = 1;
+                    if (self.spinsSinceTriple < 900) self.spinsSinceTriple += 1;
+                } else if (curTripleType > 0) {
+                    self.dryStreak += 1;
+                    self.trashStreak = 0;
+                    self.spinsSinceTriple = 1;
+                    self.lastTripleKind = curTripleType;
+                    if (self.spinsSince12Sym < 900) self.spinsSince12Sym += 1;
+                } else {
+                    self.dryStreak += 1;
+                    self.trashStreak += 1;
+                    if (self.spinsSinceTriple < 900) self.spinsSinceTriple += 1;
+                    if (self.spinsSince12Sym < 900) self.spinsSince12Sym += 1;
+                }
+
+                NSDictionary *nextPred = [self evaluateBrainLockedForSpin:self.currentSpin + 1];
+                BOOL trigSniper = [nextPred[@"triggerSniper"] boolValue];
+                BOOL stop12Shot = [nextPred[@"stop12_1shot"] boolValue];
+                double nextLift3 = [nextPred[@"lift3"] doubleValue];
+                BOOL shouldFireStop = NO;
+
+                if (self.sniperState == 1) {
+                    if (self.sniperShotNo == 1 && (nTarget == 2 || curTripleType > 0 || nextLift3 >= 1.65)) {
+                        self.sniperShotNo = 2;
+                    } else {
+                        self.sniperState = 2;
+                        self.cooldownLeft = _cfg.sniperCooldown;
+                        self.sniperShotNo = 0;
+                        self.autoStoppedThisBurst = NO;
+                    }
+                } else if (self.sniperState == 3) {
                     self.sniperState = 0;
+                    self.stop12Cooldown = _cfg.stop12Cooldown;
                     self.autoStoppedThisBurst = NO;
-                }
-            } else {
-                if (nextPred.triggerSniper) {
-                    self.sniperState = 1;
-                    self.sniperShotNo = 1;
-                    if (self.autoStopMode >= 1 && !self.autoStoppedThisBurst) {
-                        self.autoStoppedThisBurst = YES;
-                        shouldFireStop = YES;
+                    if (trigSniper) {
+                        self.sniperState = 1;
+                        self.sniperShotNo = 1;
+                        if (self.autoStopMode >= 1) { self.autoStoppedThisBurst = YES; shouldFireStop = YES; }
                     }
-                } else if (self.stop12Cooldown == 0 && nSym == 0 && nextPred.stop12_1shot) {
-                    self.sniperState = 3;
-                    if (self.autoStopMode == 2 && !self.autoStoppedThisBurst) {
-                        self.autoStoppedThisBurst = YES;
-                        shouldFireStop = YES;
-                    }
-                }
-            }
-
-            if (shouldFireStop) {
-                if (self.useRamBrake) {
-                    [self ramBrakeAutoSpin:inst oldStateOut:NULL newStateOut:NULL];
-                    self.ramBrakeHoldTicks = 15; // Giu phanh 30ms cho x100
+                } else if (self.sniperState == 2) {
+                    self.cooldownLeft -= 1;
+                    if (self.cooldownLeft <= 0) { self.sniperState = 0; self.autoStoppedThisBurst = NO; }
                 } else {
-                    needVirtualTap = YES;
+                    if (trigSniper) {
+                        self.sniperState = 1;
+                        self.sniperShotNo = 1;
+                        if (self.autoStopMode >= 1 && !self.autoStoppedThisBurst) {
+                            self.autoStoppedThisBurst = YES; shouldFireStop = YES;
+                        }
+                    } else if (self.stop12Cooldown == 0 && nTarget == 0 && stop12Shot) {
+                        self.sniperState = 3;
+                        if (self.autoStopMode == 2 && !self.autoStoppedThisBurst) {
+                            self.autoStoppedThisBurst = YES; shouldFireStop = YES;
+                        }
+                    }
                 }
+
+                if (shouldFireStop) {
+                    if (_cfg.useRamBrake) {
+                        [self ramBrakeAutoSpin:inst];
+                        self.ramBrakeHoldTicks = _cfg.ramHoldTicksAI;
+                    } else {
+                        needVirtualTap = YES;
+                    }
+                }
+
+                NSString *n1 = cm_symbol_short_name(s1, tSym);
+                NSString *n2 = cm_symbol_short_name(s2, tSym);
+                NSString *n3 = cm_symbol_short_name(s3, tSym);
+                self.lastReelText = [NSString stringWithFormat:@"Ra: %@ | %@ | %@ (%d,%d,%d)", n1, n2, n3, s1, s2, s3];
             }
-
-            NSString *n1 = cm_symbol_short_name(s1, tSym);
-            NSString *n2 = cm_symbol_short_name(s2, tSym);
-            NSString *n3 = cm_symbol_short_name(s3, tSym);
-            self.lastReelText = [NSString stringWithFormat:@"Ra: %@ | %@ | %@ (%d,%d,%d)", n1, n2, n3, s1, s2, s3];
         }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (needVirtualTap) [self fireVirtualTapFallback];
+            if (uploadPayload && uploadPrefix) [self pushPayloadToGoogleDocs:uploadPayload statusPrefix:uploadPrefix];
+            [self saveAccountState];
+            [self refreshUI];
+        });
     }
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (needVirtualTap) [self fireVirtualTapAtSavedTargetNow];
-        if (uploadPayload && uploadPrefix) {
-            [self pushPayloadToGoogleDocs:uploadPayload statusPrefix:uploadPrefix];
-        }
-        [self saveState];
-        [self refreshUI];
-    });
 }
 
 - (void)start {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self ensureAttached];
-        self.attachTimer = [NSTimer scheduledTimerWithTimeInterval:1.5
+        self.attachTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
                                                            repeats:YES
                                                              block:^(NSTimer * _Nonnull timer) {
             [self ensureAttached];
